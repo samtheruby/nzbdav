@@ -75,6 +75,44 @@ public class Par2RepairServiceTests
             Ctx.SaveChanges();
         }
 
+        /// <summary>
+        /// Remounts the release as a rar item: data.bin plays the role of a single rar
+        /// volume whose inner-file data sits at [innerOffset, innerOffset+innerLength).
+        /// </summary>
+        public DavItem AsRarItem(long innerOffset, long innerLength)
+        {
+            var item = new DavItem
+            {
+                Id = Guid.NewGuid(),
+                IdPrefix = Guid.NewGuid().GetFiveLengthPrefix(),
+                CreatedAt = DateTime.Now,
+                ParentId = DavItem.ParentId,
+                Name = $"inner-{Guid.NewGuid():N}.mkv",
+                Path = $"/content/inner-{Guid.NewGuid():N}.mkv",
+                FileSize = innerLength,
+                Type = Database.Models.DavItem.ItemType.UsenetFile,
+                SubType = Database.Models.DavItem.ItemSubType.RarFile,
+                NzbBlobId = DavItem.NzbBlobId,
+            };
+            Ctx.Items.Add(item);
+            Ctx.RarFiles.Add(new DavRarFile
+            {
+                Id = item.Id,
+                RarParts =
+                [
+                    new DavRarFile.RarPart
+                    {
+                        SegmentIds = DataSegmentIds,
+                        PartSize = Data.Length,
+                        Offset = innerOffset,
+                        ByteCount = innerLength,
+                    },
+                ],
+            });
+            Ctx.SaveChanges();
+            return item;
+        }
+
         private static byte[] BuildNzbXml(IEnumerable<(string Name, string[] SegmentIds)> files)
         {
             var sb = new StringBuilder();
@@ -160,6 +198,33 @@ public class Par2RepairServiceTests
 
         Assert.Equal(Par2RepairOutcome.Infeasible, result.Outcome);
         Assert.Null(release.DavItem.RecoveryBlobId);
+    }
+
+    [Fact]
+    public async Task Repair_ReconstructsRarVolumeBytes_ForRarItems()
+    {
+        // PAR2 protects the *posted* volume, not the inner file: the recovered range
+        // must be expressed in volume byte space so the rar decoder never notices.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        var rarItem = release.AsRarItem(innerOffset: 1000, innerLength: 60000);
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(rarItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Repaired, result.Outcome);
+        await using var blob = BlobStore.ReadBlob(result.RecoveryBlobId!.Value)!;
+        var (meta, payloadStart) = await RecoveryBlob.ReadMetadataAsync(blob);
+        var range = Assert.Single(meta.Ranges);
+        Assert.Equal(0, range.PartIndex);
+        Assert.Equal(16384, range.FileOffset);
+        Assert.Equal(16384, range.Length);
+
+        blob.Position = payloadStart;
+        var recovered = new byte[range.Length];
+        await blob.ReadExactlyAsync(recovered);
+        Assert.Equal(release.Data.AsSpan(16384, 16384).ToArray(), recovered);
     }
 
     [Fact]

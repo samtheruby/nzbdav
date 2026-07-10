@@ -199,7 +199,12 @@ public class Par2RepairService(INntpClient usenetClient)
             $"Reconstructed {missing.Length} missing slice(s).", blobId);
     }
 
-    /// <summary>The posted files making up this item, or null when the subtype isn't supported.</summary>
+    /// <summary>
+    /// The posted files making up this item, or null when the subtype isn't supported.
+    /// PAR2 protects files as posted: the raw file for NzbFile items, each rar volume
+    /// for RarFile items. (MultipartFile items are not supported yet — their parts can
+    /// be windows into a posted file rather than whole posted files.)
+    /// </summary>
     private static async Task<List<PostedPart>?> LoadPostedPartsAsync(
         DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
     {
@@ -208,6 +213,15 @@ public class Par2RepairService(INntpClient usenetClient)
             var nzbFile = await dbClient.GetDavNzbFileAsync(davItem, ct).ConfigureAwait(false);
             if (nzbFile == null) return null;
             return [new PostedPart(0, nzbFile.SegmentIds, davItem.FileSize.Value)];
+        }
+
+        if (davItem.SubType == DavItem.ItemSubType.RarFile)
+        {
+            var rarFile = await dbClient.GetDavRarFileAsync(davItem, ct).ConfigureAwait(false);
+            if (rarFile == null) return null;
+            return rarFile.RarParts
+                .Select((part, i) => new PostedPart(i, part.SegmentIds, part.PartSize))
+                .ToList();
         }
 
         return null;
