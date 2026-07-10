@@ -148,4 +148,23 @@ public class Par2RepairServiceTests
         Assert.Equal(Par2RepairOutcome.Infeasible, result.Outcome);
         Assert.Null(release.DavItem.RecoveryBlobId);
     }
+
+    [Fact]
+    public async Task Repair_Fails_AndPersistsNothing_WhenAPresentArticleIsCorrupt()
+    {
+        // one "surviving" article carries corrupted bytes → the recovery math produces
+        // garbage → IFSC verification must reject it and nothing may be persisted.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2]);
+        var corrupt = release.Data[(5 * 8192)..(6 * 8192)];
+        corrupt[100] ^= 0xFF;
+        release.Client.AddArticle(release.DataSegmentIds[5], 5 * 8192, corrupt);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Failed, result.Outcome);
+        Assert.Null(release.DavItem.RecoveryBlobId);
+    }
 }
