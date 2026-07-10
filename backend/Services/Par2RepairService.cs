@@ -1,6 +1,13 @@
+using System.Security.Cryptography;
 using NzbWebDAV.Clients.Usenet;
 using NzbWebDAV.Database;
 using NzbWebDAV.Database.Models;
+using NzbWebDAV.Exceptions;
+using NzbWebDAV.Models;
+using NzbWebDAV.Models.Nzb;
+using NzbWebDAV.Par2Recovery;
+using NzbWebDAV.Par2Recovery.Packets;
+using Serilog;
 
 namespace NzbWebDAV.Services;
 
@@ -28,6 +35,14 @@ public sealed record Par2RepairResult(Par2RepairOutcome Outcome, string Message,
 /// </summary>
 public class Par2RepairService(INntpClient usenetClient)
 {
+    private sealed record PostedPart(int PartIndex, string[] SegmentIds, long Length);
+
+    private sealed record PartDamage(PostedPart Part, int[] DeadSegmentIndices, List<LongRange> DeadSpans);
+
+    private sealed record Par2Volume(string[] SegmentIds, long Size);
+
+    private sealed record RecoverySliceSource(Par2Volume Volume, Par2VolumeScanner.RecoverySlicePointer Pointer);
+
     public async Task<Par2RepairResult> RepairAsync
     (
         DavItem davItem,
@@ -39,7 +54,387 @@ public class Par2RepairService(INntpClient usenetClient)
             return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
                 "Item has no persisted NZB to locate par2 recovery volumes with.");
 
-        await Task.CompletedTask;
-        throw new NotImplementedException();
+        try
+        {
+            return await RepairCoreAsync(davItem, dbClient, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception e)
+        {
+            Log.Error(e, "PAR2 repair of {Path} failed unexpectedly: {Message}", davItem.Path, e.Message);
+            return new Par2RepairResult(Par2RepairOutcome.Failed, $"Unexpected error during PAR2 repair: {e.Message}");
+        }
+    }
+
+    private async Task<Par2RepairResult> RepairCoreAsync(DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
+    {
+        // 1. load the original NZB (load-bearing: it locates the par2 recovery volumes)
+        NzbDocument nzb;
+        await using (var nzbStream = BlobStore.ReadBlob(davItem.NzbBlobId!.Value))
+        {
+            if (nzbStream == null)
+                return new Par2RepairResult(Par2RepairOutcome.NotAttempted, "The item's NZB blob is missing.");
+            nzb = await NzbDocument.LoadAsync(nzbStream).ConfigureAwait(false);
+        }
+
+        // 2. resolve the posted files this item consists of
+        var parts = await LoadPostedPartsAsync(davItem, dbClient, ct).ConfigureAwait(false);
+        if (parts == null)
+            return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
+                "Item type is not supported for PAR2 repair.");
+
+        // 3. scan par2 volumes: metadata packets in full, recovery slices as pointers
+        var (metadataPackets, sliceSources) = await ScanPar2VolumesAsync(nzb, ct).ConfigureAwait(false);
+        if (metadataPackets.Count == 0)
+            return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
+                "The NZB contains no readable par2 recovery data.");
+        var recoverySet = RecoverySetInfo.Build(metadataPackets);
+
+        // 4. match posted files to the recovery set
+        var matcherParts = parts.Select(p => new PostedFileMatcher.PostedPart(p.PartIndex, p.Length)).ToList();
+        var matches = await PostedFileMatcher.MatchAsync(
+            matcherParts, recoverySet.Files, partIndex => ReadFirst16KbAsync(parts[partIndex], ct), ct
+        ).ConfigureAwait(false);
+
+        // conservative v1: every recovery-set file must be accounted for by a posted part,
+        // because every surviving input slice must be streamed through the recovery math.
+        var unmatchedFiles = recoverySet.Files.Except(matches.Values).ToList();
+        if (unmatchedFiles.Count > 0)
+            return new Par2RepairResult(Par2RepairOutcome.Infeasible,
+                $"Recovery-set file '{unmatchedFiles[0].FileName}' could not be matched to this item's posted files.");
+
+        // 5. identify damage: stat every segment, bound dead spans with neighbour yEnc headers
+        var damages = new List<PartDamage>();
+        foreach (var part in parts)
+            damages.Add(await IdentifyDamageAsync(part, ct).ConfigureAwait(false));
+        if (damages.All(x => x.DeadSegmentIndices.Length == 0))
+            return new Par2RepairResult(Par2RepairOutcome.NotAttempted, "No missing articles were found.");
+        if (damages.Any(x => x.DeadSegmentIndices.Length > 0 && !matches.ContainsKey(x.Part.PartIndex)))
+            return new Par2RepairResult(Par2RepairOutcome.Infeasible,
+                "A damaged posted file could not be matched to the par2 recovery set.");
+
+        // 6. map dead spans to global missing slices
+        var missingSlices = new SortedSet<int>();
+        var missingByPart = new Dictionary<int, int[]>();
+        foreach (var damage in damages.Where(x => x.DeadSpans.Count > 0))
+        {
+            var file = matches[damage.Part.PartIndex];
+            var partMissing = Par2SliceMapper.MissingSliceIndices(
+                damage.DeadSpans, file.SliceBase, file.Length, recoverySet.SliceSize);
+            missingByPart[damage.Part.PartIndex] = partMissing;
+            foreach (var slice in partMissing) missingSlices.Add(slice);
+        }
+
+        // 7. feasibility: enough distinct surviving recovery slices?
+        var missing = missingSlices.ToArray();
+        var distinctSources = sliceSources
+            .GroupBy(x => x.Pointer.Exponent)
+            .Select(g => g.First())
+            .OrderBy(x => x.Pointer.Exponent)
+            .ToList();
+        if (distinctSources.Count < missing.Length)
+            return new Par2RepairResult(Par2RepairOutcome.Infeasible,
+                $"{missing.Length} slices are missing but only {distinctSources.Count} recovery slices survive.");
+
+        // 8. download the recovery slices the reconstruction will use
+        var recoverySlices = await DownloadRecoverySlicesAsync(
+            distinctSources, missing.Length, recoverySet.SliceSize, ct).ConfigureAwait(false);
+        if (recoverySlices.Count < missing.Length)
+            return new Par2RepairResult(Par2RepairOutcome.Infeasible,
+                $"Only {recoverySlices.Count} of the {missing.Length} required recovery slices could be downloaded.");
+
+        // 9. stream every surviving input slice through the recovery math
+        var reconstructor = new ReedSolomon.StreamingReconstructor(
+            recoverySet.SliceSize, recoverySet.TotalSlices, missing, recoverySlices);
+        foreach (var part in parts)
+        {
+            var damage = damages.First(x => x.Part.PartIndex == part.PartIndex);
+            await FeedPresentSlicesAsync(
+                part, matches[part.PartIndex], damage, missingSlices, recoverySet.SliceSize, reconstructor, ct
+            ).ConfigureAwait(false);
+        }
+
+        var rebuilt = reconstructor.Solve();
+
+        // 10. verify every reconstructed slice against its IFSC checksum before trusting it
+        for (var i = 0; i < missing.Length; i++)
+        {
+            var file = recoverySet.Files.First(x =>
+                missing[i] >= x.SliceBase && missing[i] < x.SliceBase + x.SliceCount);
+            var localSlice = missing[i] - file.SliceBase;
+            if (file.SliceChecksums.Length <= localSlice)
+                return new Par2RepairResult(Par2RepairOutcome.Failed,
+                    "The par2 recovery set has no IFSC checksums to verify the reconstruction against.");
+            if (!MD5.HashData(rebuilt[i]).AsSpan().SequenceEqual(file.SliceChecksums[localSlice].Md5))
+                return new Par2RepairResult(Par2RepairOutcome.Failed,
+                    "A reconstructed slice failed IFSC verification; nothing was persisted.");
+        }
+
+        // 11. persist only the recovered bytes + overlay metadata; mark the item repaired
+        var blobId = await PersistRecoveryAsync(
+            davItem, matches, missingByPart, missing, rebuilt, damages, recoverySet.SliceSize, ct
+        ).ConfigureAwait(false);
+
+        var oldBlobId = davItem.RecoveryBlobId;
+        if (oldBlobId != null)
+            dbClient.Ctx.BlobCleanupItems.Add(new BlobCleanupItem { Id = oldBlobId.Value });
+        davItem.RecoveryBlobId = blobId;
+        dbClient.Ctx.Items.Update(davItem);
+        dbClient.Ctx.HealthCheckResults.Add(new HealthCheckResult
+        {
+            Id = Guid.NewGuid(),
+            DavItemId = davItem.Id,
+            Path = davItem.Path,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Result = HealthCheckResult.HealthResult.Healthy,
+            RepairStatus = HealthCheckResult.RepairAction.Par2Repaired,
+            Message = $"Reconstructed {missing.Length} missing slice(s) from par2 recovery data.",
+        });
+        await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        return new Par2RepairResult(Par2RepairOutcome.Repaired,
+            $"Reconstructed {missing.Length} missing slice(s).", blobId);
+    }
+
+    /// <summary>The posted files making up this item, or null when the subtype isn't supported.</summary>
+    private static async Task<List<PostedPart>?> LoadPostedPartsAsync(
+        DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
+    {
+        if (davItem.SubType == DavItem.ItemSubType.NzbFile && davItem.FileSize != null)
+        {
+            var nzbFile = await dbClient.GetDavNzbFileAsync(davItem, ct).ConfigureAwait(false);
+            if (nzbFile == null) return null;
+            return [new PostedPart(0, nzbFile.SegmentIds, davItem.FileSize.Value)];
+        }
+
+        return null;
+    }
+
+    private async Task<(List<Par2Packet> Metadata, List<RecoverySliceSource> Sources)> ScanPar2VolumesAsync(
+        NzbDocument nzb, CancellationToken ct)
+    {
+        var metadata = new List<Par2Packet>();
+        var sources = new List<RecoverySliceSource>();
+        var par2Files = nzb.Files
+            .Where(x => x.GetSubjectFileName().EndsWith(".par2", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var par2File in par2Files)
+        {
+            try
+            {
+                var size = await usenetClient.GetFileSizeAsync(par2File, ct).ConfigureAwait(false);
+                var volume = new Par2Volume(par2File.GetSegmentIds(), size);
+                await using var stream = usenetClient.GetFileStream(volume.SegmentIds, size, articleBufferSize: 0);
+                var scan = await Par2VolumeScanner.ScanAsync(stream, size, ct).ConfigureAwait(false);
+                metadata.AddRange(scan.MetadataPackets);
+                sources.AddRange(scan.RecoverySlices.Select(p => new RecoverySliceSource(volume, p)));
+            }
+            catch (UsenetArticleNotFoundException)
+            {
+                // the volume itself is damaged — whatever it contributed before the dead
+                // article was already collected by the scanner; skip the rest of it.
+            }
+        }
+
+        return (metadata, sources);
+    }
+
+    /// <summary>First min(16KB, length) decoded bytes of a part, or null when unreadable.</summary>
+    private async Task<byte[]?> ReadFirst16KbAsync(PostedPart part, CancellationToken ct)
+    {
+        try
+        {
+            var length = (int)Math.Min(PostedFileMatcher.HashLength, part.Length);
+            await using var stream = usenetClient.GetFileStream(part.SegmentIds, part.Length, articleBufferSize: 0);
+            var buffer = new byte[length];
+            await stream.ReadExactlyAsync(buffer, ct).ConfigureAwait(false);
+            return buffer;
+        }
+        catch (UsenetArticleNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Stats every segment of the part and derives the dead byte spans, bounded by the
+    /// yEnc headers of the neighbouring present segments (or the part's edges).
+    /// </summary>
+    private async Task<PartDamage> IdentifyDamageAsync(PostedPart part, CancellationToken ct)
+    {
+        var alive = new bool[part.SegmentIds.Length];
+        for (var i = 0; i < part.SegmentIds.Length; i++)
+        {
+            var stat = await usenetClient.StatAsync(part.SegmentIds[i], ct).ConfigureAwait(false);
+            alive[i] = stat.ArticleExists;
+        }
+
+        var deadIndices = new List<int>();
+        var deadSpans = new List<LongRange>();
+        for (var i = 0; i < alive.Length; i++)
+        {
+            if (alive[i]) continue;
+            var runStart = i;
+            while (i < alive.Length && !alive[i]) deadIndices.Add(i++);
+            var runEndExclusive = i; // index of the first present segment after the run (or end)
+
+            var spanStart = runStart == 0
+                ? 0L
+                : await SegmentEndAsync(part.SegmentIds[runStart - 1], ct).ConfigureAwait(false);
+            var spanEnd = runEndExclusive == alive.Length
+                ? part.Length
+                : await SegmentStartAsync(part.SegmentIds[runEndExclusive], ct).ConfigureAwait(false);
+            deadSpans.Add(new LongRange(spanStart, spanEnd));
+        }
+
+        return new PartDamage(part, deadIndices.ToArray(), deadSpans);
+    }
+
+    private async Task<long> SegmentStartAsync(string segmentId, CancellationToken ct)
+    {
+        var header = await usenetClient.GetYencHeadersAsync(segmentId, ct).ConfigureAwait(false);
+        return header.PartOffset;
+    }
+
+    private async Task<long> SegmentEndAsync(string segmentId, CancellationToken ct)
+    {
+        var header = await usenetClient.GetYencHeadersAsync(segmentId, ct).ConfigureAwait(false);
+        return header.PartOffset + header.PartSize;
+    }
+
+    /// <summary>
+    /// Downloads the first <paramref name="needed"/> recovery slices by seeking straight
+    /// to each catalogued pointer. Sources whose articles died since scanning are skipped.
+    /// </summary>
+    private async Task<List<(uint Exponent, byte[] Data)>> DownloadRecoverySlicesAsync(
+        List<RecoverySliceSource> sources, int needed, int sliceSize, CancellationToken ct)
+    {
+        var slices = new List<(uint, byte[])>(needed);
+        foreach (var source in sources)
+        {
+            if (slices.Count == needed) break;
+            if (source.Pointer.Length != sliceSize) continue;
+            try
+            {
+                await using var stream = usenetClient.GetFileStream(
+                    source.Volume.SegmentIds, source.Volume.Size, articleBufferSize: 0);
+                stream.Seek(source.Pointer.DataOffset, SeekOrigin.Begin);
+                var data = new byte[source.Pointer.Length];
+                await stream.ReadExactlyAsync(data, ct).ConfigureAwait(false);
+                slices.Add((source.Pointer.Exponent, data));
+            }
+            catch (UsenetArticleNotFoundException)
+            {
+                // this recovery slice died since the scan; try the next one
+            }
+        }
+
+        return slices;
+    }
+
+    /// <summary>
+    /// Streams the part's present slices through the reconstructor. Dead segment ids are
+    /// filtered out of the underlying stream so no fetch (or seek probe) ever touches
+    /// them; missing slices are skipped by seeking, everything else is read sequentially.
+    /// </summary>
+    private async Task FeedPresentSlicesAsync(
+        PostedPart part,
+        RecoverySetInfo.RecoverySetFile file,
+        PartDamage damage,
+        SortedSet<int> missingSlices,
+        int sliceSize,
+        ReedSolomon.StreamingReconstructor reconstructor,
+        CancellationToken ct)
+    {
+        var deadIndices = damage.DeadSegmentIndices.ToHashSet();
+        var presentIds = part.SegmentIds.Where((_, i) => !deadIndices.Contains(i)).ToArray();
+
+        await using var stream = usenetClient.GetFileStream(presentIds, part.Length, articleBufferSize: 0);
+        var buffer = new byte[sliceSize];
+        for (var local = 0; local < file.SliceCount; local++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var global = file.SliceBase + local;
+            var range = Par2SliceMapper.SliceFileRange(global, file.SliceBase, file.Length, sliceSize);
+            if (missingSlices.Contains(global)) continue;
+            if (stream.Position != range.StartInclusive) stream.Seek(range.StartInclusive, SeekOrigin.Begin);
+            var count = (int)range.Count;
+            await stream.ReadExactlyAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+            reconstructor.FeedPresentSlice(global, buffer.AsSpan(0, count));
+        }
+    }
+
+    /// <summary>
+    /// Builds the recovery blob: contiguous missing slices merge into one recovered range
+    /// per run, clamped to the file tail, with the payload bytes concatenated in order.
+    /// </summary>
+    private static async Task<Guid> PersistRecoveryAsync(
+        DavItem davItem,
+        IReadOnlyDictionary<int, RecoverySetInfo.RecoverySetFile> matches,
+        IReadOnlyDictionary<int, int[]> missingByPart,
+        int[] missing,
+        byte[][] rebuilt,
+        List<PartDamage> damages,
+        int sliceSize,
+        CancellationToken ct)
+    {
+        var rebuiltBySlice = missing
+            .Select((slice, i) => (slice, bytes: rebuilt[i]))
+            .ToDictionary(x => x.slice, x => x.bytes);
+
+        var ranges = new List<DavFileRecovery.RecoveredRange>();
+        using var payload = new MemoryStream();
+        foreach (var (partIndex, partMissing) in missingByPart.OrderBy(x => x.Key))
+        {
+            var file = matches[partIndex];
+            DavFileRecovery.RecoveredRange? current = null;
+            foreach (var slice in partMissing)
+            {
+                var range = Par2SliceMapper.SliceFileRange(slice, file.SliceBase, file.Length, sliceSize);
+                var bytes = rebuiltBySlice[slice].AsMemory(0, (int)range.Count);
+                if (current != null && current.FileOffset + current.Length == range.StartInclusive)
+                {
+                    current.Length += range.Count;
+                }
+                else
+                {
+                    current = new DavFileRecovery.RecoveredRange
+                    {
+                        PartIndex = partIndex,
+                        FileOffset = range.StartInclusive,
+                        Length = range.Count,
+                        PayloadOffset = payload.Length,
+                    };
+                    ranges.Add(current);
+                }
+
+                await payload.WriteAsync(bytes, ct).ConfigureAwait(false);
+            }
+        }
+
+        var meta = new DavFileRecovery
+        {
+            Id = davItem.Id,
+            RepairedAt = DateTimeOffset.UtcNow,
+            Ranges = ranges.ToArray(),
+            DeadSegments = damages
+                .Where(x => x.DeadSegmentIndices.Length > 0)
+                .Select(x => new DavFileRecovery.DeadSegmentSpan
+                {
+                    PartIndex = x.Part.PartIndex,
+                    SegmentIndices = x.DeadSegmentIndices,
+                })
+                .ToArray(),
+        };
+
+        using var blobStream = new MemoryStream();
+        await RecoveryBlob.WriteAsync(blobStream, meta, payload.ToArray(), ct).ConfigureAwait(false);
+        blobStream.Position = 0;
+        var blobId = Guid.NewGuid();
+        await BlobStore.WriteBlob(blobId, (Stream)blobStream).ConfigureAwait(false);
+        return blobId;
     }
 }

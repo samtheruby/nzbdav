@@ -16,11 +16,13 @@ public class HealthCheckResult
         Unhealthy = 1,
     }
 
+    // Important: numerical values cannot be changed (append-only).
     public enum RepairAction
     {
         None = 0,
         Repaired = 1,
         Deleted = 2,
         ActionNeeded = 3,
+        Par2Repaired = 4,
     }
 }

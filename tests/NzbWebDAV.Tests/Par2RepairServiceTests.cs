@@ -1,21 +1,83 @@
+using System.Text;
 using NzbWebDAV.Database;
 using NzbWebDAV.Database.Models;
+using NzbWebDAV.Extensions;
 using NzbWebDAV.Services;
 
 namespace NzbWebDAV.Tests;
 
 public class Par2RepairServiceTests
 {
-    private static DavItem MakeUsenetFileItem(Guid? nzbBlobId) => new()
+    private static string FixtureDir => Path.Combine(AppContext.BaseDirectory, "Fixtures", "Par2");
+
+    private static DavItem MakeUsenetFileItem(Guid? nzbBlobId, long fileSize = 65536) => new()
     {
         Id = Guid.NewGuid(),
-        Name = "movie.mkv",
-        Path = "/content/movie.mkv",
-        FileSize = 65536,
+        IdPrefix = Guid.NewGuid().GetFiveLengthPrefix(),
+        CreatedAt = DateTime.Now,
+        ParentId = DavItem.ContentFolder.Id,
+        Name = $"data-{Guid.NewGuid():N}.bin",
+        Path = $"/content/data-{Guid.NewGuid():N}.bin",
+        FileSize = fileSize,
         Type = DavItem.ItemType.UsenetFile,
         SubType = DavItem.ItemSubType.NzbFile,
         NzbBlobId = nzbBlobId,
     };
+
+    /// <summary>
+    /// A complete in-memory release built from the par2cmdline fixture: data.bin split
+    /// into 8 articles of 8KB (2 slices each), plus the par2 index and volume files
+    /// (6 recovery slices total), an NZB blob describing them, and a mounted DavItem.
+    /// </summary>
+    private sealed class FixtureRelease
+    {
+        public FakeNntpClient Client { get; } = new();
+        public byte[] Data { get; }
+        public string[] DataSegmentIds { get; }
+        public DavItem DavItem { get; }
+        public DavDatabaseContext Ctx { get; }
+        public DavDatabaseClient DbClient { get; }
+
+        public FixtureRelease()
+        {
+            Data = File.ReadAllBytes(Path.Combine(FixtureDir, "data.bin"));
+            DataSegmentIds = Client.AddFile("data", Data, segmentSize: 8192);
+
+            var files = new List<(string Name, string[] SegmentIds)> { ("data.bin", DataSegmentIds) };
+            foreach (var par2Name in new[] { "data.par2", "data.vol0+1.par2", "data.vol1+2.par2", "data.vol3+3.par2" })
+            {
+                var bytes = File.ReadAllBytes(Path.Combine(FixtureDir, par2Name));
+                files.Add((par2Name, Client.AddFile(par2Name, bytes, segmentSize: 65536)));
+            }
+
+            var nzbBlobId = Guid.NewGuid();
+            BlobStore.WriteBlob(nzbBlobId, (Stream)new MemoryStream(BuildNzbXml(files))).GetAwaiter().GetResult();
+
+            Ctx = new DavDatabaseContext();
+            Ctx.Database.EnsureCreated();
+            DbClient = new DavDatabaseClient(Ctx);
+            DavItem = MakeUsenetFileItem(nzbBlobId);
+            Ctx.Items.Add(DavItem);
+            Ctx.NzbFiles.Add(new DavNzbFile { Id = DavItem.Id, SegmentIds = DataSegmentIds });
+            Ctx.SaveChanges();
+        }
+
+        private static byte[] BuildNzbXml(IEnumerable<(string Name, string[] SegmentIds)> files)
+        {
+            var sb = new StringBuilder();
+            sb.Append("""<?xml version="1.0" encoding="utf-8"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">""");
+            foreach (var (name, segmentIds) in files)
+            {
+                sb.Append($"""<file subject="[1/1] - &quot;{name}&quot; yEnc (1/{segmentIds.Length})"><segments>""");
+                foreach (var id in segmentIds)
+                    sb.Append($"""<segment bytes="1">{id}</segment>""");
+                sb.Append("</segments></file>");
+            }
+
+            sb.Append("</nzb>");
+            return Encoding.UTF8.GetBytes(sb.ToString());
+        }
+    }
 
     [Fact]
     public async Task Repair_IsNotAttempted_WhenItemHasNoNzbBlob()
@@ -29,5 +91,43 @@ public class Par2RepairServiceTests
             MakeUsenetFileItem(nzbBlobId: null), new DavDatabaseClient(ctx), CancellationToken.None);
 
         Assert.Equal(Par2RepairOutcome.NotAttempted, result.Outcome);
+    }
+
+    [Fact]
+    public async Task Repair_ReconstructsDeadArticles_AndPersistsOnlyRecoveredBytes()
+    {
+        // articles 2 and 3 die (bytes 16384..32768 = slices 4..7). With 6 surviving
+        // recovery slices the repair must succeed, persisting exactly the missing bytes.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Repaired, result.Outcome);
+        Assert.NotNull(result.RecoveryBlobId);
+        Assert.Equal(result.RecoveryBlobId, release.DavItem.RecoveryBlobId);
+
+        // the recovery blob holds the metadata and exactly the reconstructed byte range
+        await using var blob = BlobStore.ReadBlob(result.RecoveryBlobId!.Value)!;
+        var (meta, payloadStart) = await RecoveryBlob.ReadMetadataAsync(blob);
+        Assert.Equal(release.DavItem.Id, meta.Id);
+        var range = Assert.Single(meta.Ranges);
+        Assert.Equal(0, range.PartIndex);
+        Assert.Equal(16384, range.FileOffset);
+        Assert.Equal(16384, range.Length);
+        var deadSpan = Assert.Single(meta.DeadSegments);
+        Assert.Equal([2, 3], deadSpan.SegmentIndices);
+
+        blob.Position = payloadStart + range.PayloadOffset;
+        var recovered = new byte[range.Length];
+        await blob.ReadExactlyAsync(recovered);
+        Assert.Equal(release.Data.AsSpan(16384, 16384).ToArray(), recovered);
+
+        // a health-check result records the repair
+        Assert.Contains(release.Ctx.HealthCheckResults.ToList(),
+            x => x.DavItemId == release.DavItem.Id
+                 && x.RepairStatus == HealthCheckResult.RepairAction.Par2Repaired);
     }
 }
