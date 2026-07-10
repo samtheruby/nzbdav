@@ -48,4 +48,33 @@ public class PostedFileMatcherTests
         Assert.Equal("x.r00", matches[0].FileName);
         Assert.Equal("x.r01", matches[1].FileName);
     }
+
+    [Fact]
+    public async Task Match_FallsBackToUniqueLength_WhenHeadIsUnreadable()
+    {
+        // part 0's first article is dead → no 16KB hash. Its length (55555) is unique
+        // among unmatched files → still matched. Parts 1 and 2 share a length and are
+        // both unreadable → ambiguous, left unmatched.
+        var files = new[]
+        {
+            MakeFile("movie.mkv", 55_555, MD5.HashData(Head(3)), sliceBase: 0),
+            MakeFile("x.r00", 100_000, MD5.HashData(Head(5)), sliceBase: 14),
+            MakeFile("x.r01", 100_000, MD5.HashData(Head(7)), sliceBase: 39),
+        };
+        var parts = new[]
+        {
+            new PostedFileMatcher.PostedPart(0, 55_555),
+            new PostedFileMatcher.PostedPart(1, 100_000),
+            new PostedFileMatcher.PostedPart(2, 100_000),
+        };
+
+        var matches = await PostedFileMatcher.MatchAsync(
+            parts, files,
+            readFirst16Kb: _ => Task.FromResult<byte[]?>(null),
+            CancellationToken.None);
+
+        var match = Assert.Single(matches);
+        Assert.Equal(0, match.Key);
+        Assert.Equal("movie.mkv", match.Value.FileName);
+    }
 }

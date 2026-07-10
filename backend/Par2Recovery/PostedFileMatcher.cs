@@ -35,14 +35,27 @@ public static class PostedFileMatcher
             .GroupBy(x => Convert.ToHexString(x.Hash16k))
             .ToDictionary(g => g.Key, g => g.First());
 
+        var unmatchedParts = new List<PostedPart>();
         foreach (var part in parts)
         {
             ct.ThrowIfCancellationRequested();
             var head = await readFirst16Kb(part.PartIndex).ConfigureAwait(false);
-            if (head == null) continue;
-            var hash = Convert.ToHexString(MD5.HashData(head));
-            if (filesByHash.TryGetValue(hash, out var file) && file.Length == part.Length)
+            var hash = head == null ? null : Convert.ToHexString(MD5.HashData(head));
+            if (hash != null && filesByHash.TryGetValue(hash, out var file) && file.Length == part.Length)
                 matches[part.PartIndex] = file;
+            else
+                unmatchedParts.Add(part);
+        }
+
+        // fallback: a part whose head is unreadable (dead first article) can still be
+        // matched when its exact length is unique among the files not yet claimed.
+        var unclaimedFiles = files.Except(matches.Values).ToList();
+        foreach (var part in unmatchedParts)
+        {
+            var candidates = unclaimedFiles.Where(x => x.Length == part.Length).ToList();
+            if (candidates.Count != 1) continue;
+            matches[part.PartIndex] = candidates[0];
+            unclaimedFiles.Remove(candidates[0]);
         }
 
         return matches;
