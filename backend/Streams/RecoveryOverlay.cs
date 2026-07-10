@@ -35,6 +35,40 @@ public static class RecoveryOverlay
     }
 
     /// <summary>
+    /// A per-part stream factory for rar/multipart items (used by DavMultipartFileStream),
+    /// or null when the item has no usable recovery blob. Each invocation opens its own
+    /// view of the recovery blob so part streams keep independent positions.
+    /// </summary>
+    public static async Task<Func<int, DavMultipartFile.FilePart, Stream>?> TryCreatePartStreamFactoryAsync
+    (
+        DavItem davItem,
+        INntpClient usenetClient,
+        int articleBufferSize,
+        CancellationToken ct = default
+    )
+    {
+        if (davItem.RecoveryBlobId == null) return null;
+        var blobId = davItem.RecoveryBlobId.Value;
+
+        DavFileRecovery meta;
+        long payloadStart;
+        await using (var metaStream = BlobStore.ReadBlob(blobId))
+        {
+            if (metaStream == null) return null;
+            (meta, payloadStart) = await RecoveryBlob.ReadMetadataAsync(metaStream, ct).ConfigureAwait(false);
+        }
+
+        return (partIndex, filePart) =>
+        {
+            var blobStream = BlobStore.ReadBlob(blobId)
+                             ?? throw new FileNotFoundException($"Recovery blob {blobId} is missing.");
+            return CreateForPart(
+                meta, payloadStart, blobStream, partIndex,
+                filePart.SegmentIds, filePart.SegmentIdByteRange.Count, usenetClient, articleBufferSize);
+        };
+    }
+
+    /// <summary>
     /// The overlay-wrapped stream for one posted-file part. Takes ownership of
     /// <paramref name="blobStream"/> (each part needs its own, positions are independent).
     /// </summary>

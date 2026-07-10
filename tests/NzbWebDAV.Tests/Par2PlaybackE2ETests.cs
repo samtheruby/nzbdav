@@ -36,4 +36,29 @@ public class Par2PlaybackE2ETests
         await stream.ReadExactlyAsync(window);
         Assert.Equal(release.Data.AsSpan(20_000, 20_000).ToArray(), window);
     }
+
+    [Fact]
+    public async Task RepairedRarItem_StreamsInnerFileByteExact_ThroughPreviouslyDeadRange()
+    {
+        // the overlay sits at the posted-file (volume) layer, underneath the rar decode
+        // stack: the inner file plays through a dead range without the decoder noticing.
+        var release = new Par2RepairServiceTests.FixtureRelease();
+        await using var _ = release.Ctx;
+        var rarItem = release.AsRarItem(innerOffset: 1000, innerLength: 60000);
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+        var repair = await new Par2RepairService(release.Client)
+            .RepairAsync(rarItem, release.DbClient, CancellationToken.None);
+        Assert.Equal(Par2RepairOutcome.Repaired, repair.Outcome);
+
+        var rarFile = await release.DbClient.GetDavRarFileAsync(rarItem);
+        var partStreamFactory = await RecoveryOverlay.TryCreatePartStreamFactoryAsync(
+            rarItem, release.Client, articleBufferSize: 0, CancellationToken.None);
+        Assert.NotNull(partStreamFactory);
+        await using var stream = new DavMultipartFileStream(
+            rarFile!.ToDavMultipartFileMeta().FileParts, release.Client, articleBufferSize: 0, partStreamFactory);
+
+        var played = new byte[60000];
+        await stream.ReadExactlyAsync(played);
+        Assert.Equal(release.Data.AsSpan(1000, 60000).ToArray(), played);
+    }
 }
