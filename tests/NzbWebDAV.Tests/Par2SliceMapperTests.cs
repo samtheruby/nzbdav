@@ -22,4 +22,14 @@ public class Par2SliceMapperTests
 
         Assert.Equal([17, 18, 19], missing);
     }
+
+    [Fact]
+    public void SliceFileRange_ClampsFinalSliceToFileLength()
+    {
+        // file of 10000 bytes with 4096-byte slices → 3 slices; last covers [8192, 10000).
+        var range = Par2SliceMapper.SliceFileRange(
+            globalSliceIndex: 18, fileSliceBase: 16, fileLength: 10000, sliceSize: 4096);
+
+        Assert.Equal(new LongRange(8192, 10000), range);
+    }
 }

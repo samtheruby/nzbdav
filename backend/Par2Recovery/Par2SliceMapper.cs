@@ -33,4 +33,22 @@ public static class Par2SliceMapper
 
         return indices.ToArray();
     }
+
+    /// <summary>
+    /// The byte range within the file covered by the given global slice index,
+    /// clamped to the file length for the final (partial) slice.
+    /// </summary>
+    public static LongRange SliceFileRange
+    (
+        int globalSliceIndex,
+        int fileSliceBase,
+        long fileLength,
+        int sliceSize
+    )
+    {
+        var localSlice = globalSliceIndex - fileSliceBase;
+        var start = (long)localSlice * sliceSize;
+        var end = Math.Min(start + sliceSize, fileLength);
+        return new LongRange(start, end);
+    }
 }
