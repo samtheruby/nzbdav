@@ -39,6 +39,10 @@ public class Par2RepairServiceTests
         public DavDatabaseContext Ctx { get; }
         public DavDatabaseClient DbClient { get; }
 
+        // test classes run in parallel but share one sqlite file; create the schema once
+        private static readonly Lock DbInitLock = new();
+        private static bool _dbInitialized;
+
         public FixtureRelease()
         {
             Data = File.ReadAllBytes(Path.Combine(FixtureDir, "data.bin"));
@@ -55,7 +59,15 @@ public class Par2RepairServiceTests
             BlobStore.WriteBlob(nzbBlobId, (Stream)new MemoryStream(BuildNzbXml(files))).GetAwaiter().GetResult();
 
             Ctx = new DavDatabaseContext();
-            Ctx.Database.EnsureCreated();
+            lock (DbInitLock)
+            {
+                if (!_dbInitialized)
+                {
+                    Ctx.Database.EnsureCreated();
+                    _dbInitialized = true;
+                }
+            }
+
             DbClient = new DavDatabaseClient(Ctx);
             DavItem = MakeUsenetFileItem(nzbBlobId);
             Ctx.Items.Add(DavItem);
