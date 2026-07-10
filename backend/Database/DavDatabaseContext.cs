@@ -139,6 +139,10 @@ public sealed class DavDatabaseContext() : DbContext(Options.Value)
                 .ValueGeneratedNever()
                 .IsRequired(false);
 
+            e.Property(i => i.RecoveryBlobId)
+                .ValueGeneratedNever()
+                .IsRequired(false);
+
             e.HasIndex(i => new { i.ParentId, i.Name })
                 .IsUnique();
 
