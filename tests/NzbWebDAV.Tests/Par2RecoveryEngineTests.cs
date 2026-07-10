@@ -136,6 +136,41 @@ public class Par2RecoveryEngineTests
         }
     }
 
+    [Theory]
+    [MemberData(nameof(RepairCases))]
+    public async Task StreamingReconstructor_FedOneSliceAtATime_MatchesInMemoryReconstruct(int[] missing, uint[] exponents)
+    {
+        // the repair pipeline can't hold a whole release in RAM: present slices are
+        // streamed from usenet once and accumulated online. Feeding slices one at a
+        // time (with a truncated final slice) must give the same answer as the
+        // all-in-memory Reconstruct.
+        var fx = await LoadFixtureAsync();
+        var recoverySlices = exponents.Select(e => (e, fx.Recovery[e])).ToList();
+
+        var reconstructor = new ReedSolomon.StreamingReconstructor(
+            fx.SliceSize, fx.SliceCount, missing, recoverySlices);
+        for (var i = 0; i < fx.SliceCount; i++)
+        {
+            if (missing.Contains(i)) continue;
+            // feed the last present slice truncated by a byte to prove short (tail) slices get padded
+            var slice = SliceOf(fx.Data, i, fx.SliceSize);
+            reconstructor.FeedPresentSlice(i, i == fx.SliceCount - 1 ? slice.AsSpan(..^1) : slice);
+        }
+
+        var rebuilt = reconstructor.Solve();
+
+        var present = Enumerable.Range(0, fx.SliceCount)
+            .Where(i => !missing.Contains(i))
+            .ToDictionary(i => i, i =>
+            {
+                var slice = SliceOf(fx.Data, i, fx.SliceSize);
+                if (i == fx.SliceCount - 1) slice[^1] = 0; // match the truncation above
+                return slice;
+            });
+        var expected = ReedSolomon.Reconstruct(fx.SliceSize, fx.SliceCount, present, missing, recoverySlices);
+        Assert.Equal(expected, rebuilt);
+    }
+
     [Fact]
     public async Task Reconstruct_Throws_WhenNotEnoughRecoverySlices()
     {

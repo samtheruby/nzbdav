@@ -48,49 +48,111 @@ namespace NzbWebDAV.Par2Recovery
             IReadOnlyList<int> missingIndices,
             IReadOnlyList<(uint Exponent, byte[] Data)> recoverySlices)
         {
-            var m = missingIndices.Count;
-            if (m == 0) return [];
-            if (recoverySlices.Count < m)
-                throw new InvalidOperationException(
-                    $"Not enough recovery slices: need {m}, have {recoverySlices.Count}.");
+            if (missingIndices.Count == 0) return [];
+            var reconstructor = new StreamingReconstructor(sliceSize, totalSlices, missingIndices, recoverySlices);
+            foreach (var (index, bytes) in presentSlices)
+                reconstructor.FeedPresentSlice(index, bytes);
+            return reconstructor.Solve();
+        }
 
-            var wordsPerSlice = sliceSize / 2;
-            var constants = Constants(totalSlices);
-            var usedRecovery = recoverySlices.Take(m).ToArray();
+        /// <summary>
+        /// The streaming form of <see cref="Reconstruct"/>: present input slices are fed one
+        /// at a time and accumulated online, so peak memory is O(missing + recovery) slices
+        /// instead of the whole recovery set. Feed every surviving input slice (a short final
+        /// slice is zero-padded), then call <see cref="Solve"/> once.
+        /// </summary>
+        public sealed class StreamingReconstructor
+        {
+            private readonly int _sliceSize;
+            private readonly int _wordsPerSlice;
+            private readonly ushort[] _constants;
+            private readonly IReadOnlyList<int> _missingIndices;
+            private readonly (uint Exponent, byte[] Data)[] _usedRecovery;
+            private readonly ushort[][] _rhs;
+            private bool _solved;
 
-            // Coefficient matrix A[row=recovery, col=missing] = constant(missing)^exponent.
-            var a = new ushort[m][];
-            for (var row = 0; row < m; row++)
+            public StreamingReconstructor(
+                int sliceSize,
+                int totalSlices,
+                IReadOnlyList<int> missingIndices,
+                IReadOnlyList<(uint Exponent, byte[] Data)> recoverySlices)
             {
-                a[row] = new ushort[m];
-                for (var col = 0; col < m; col++)
-                    a[row][col] = GaloisField16.Pow(constants[missingIndices[col]], usedRecovery[row].Exponent);
+                var m = missingIndices.Count;
+                if (m == 0)
+                    throw new InvalidOperationException("Nothing to reconstruct: no missing slices.");
+                if (recoverySlices.Count < m)
+                    throw new InvalidOperationException(
+                        $"Not enough recovery slices: need {m}, have {recoverySlices.Count}.");
+
+                _sliceSize = sliceSize;
+                _wordsPerSlice = sliceSize / 2;
+                _constants = Constants(totalSlices);
+                _missingIndices = missingIndices;
+                _usedRecovery = recoverySlices.Take(m).ToArray();
+
+                // Right-hand side starts as the recovery words; each fed input slice
+                // subtracts (XORs) its contribution.
+                _rhs = new ushort[m][];
+                for (var row = 0; row < m; row++)
+                    _rhs[row] = ToWords(_usedRecovery[row].Data, _wordsPerSlice);
             }
 
-            // Right-hand side: recovery words minus the contribution of the present input slices.
-            var rhs = new ushort[m][];
-            for (var row = 0; row < m; row++)
+            /// <summary>
+            /// Accumulates one surviving input slice. <paramref name="data"/> shorter than the
+            /// slice size is treated as zero-padded (the final slice of a file).
+            /// </summary>
+            public void FeedPresentSlice(int globalIndex, ReadOnlySpan<byte> data)
             {
-                var rec = ToWords(usedRecovery[row].Data, wordsPerSlice);
-                foreach (var (index, bytes) in presentSlices)
+                ObjectDisposedException.ThrowIf(_solved, this);
+                var words = ToWordsPadded(data, _wordsPerSlice);
+                for (var row = 0; row < _rhs.Length; row++)
                 {
-                    var coeff = GaloisField16.Pow(constants[index], usedRecovery[row].Exponent);
+                    var coeff = GaloisField16.Pow(_constants[globalIndex], _usedRecovery[row].Exponent);
                     if (coeff == 0) continue;
-                    var input = ToWords(bytes, wordsPerSlice);
-                    for (var w = 0; w < wordsPerSlice; w++)
-                        rec[w] ^= GaloisField16.Mul(coeff, input[w]);
+                    var rhs = _rhs[row];
+                    for (var w = 0; w < _wordsPerSlice; w++)
+                        rhs[w] ^= GaloisField16.Mul(coeff, words[w]);
+                }
+            }
+
+            /// <summary>
+            /// Solves for the missing slices. One byte[] per missing index, in the same order.
+            /// </summary>
+            public byte[][] Solve()
+            {
+                ObjectDisposedException.ThrowIf(_solved, this);
+                _solved = true;
+                var m = _rhs.Length;
+
+                // Coefficient matrix A[row=recovery, col=missing] = constant(missing)^exponent.
+                var a = new ushort[m][];
+                for (var row = 0; row < m; row++)
+                {
+                    a[row] = new ushort[m];
+                    for (var col = 0; col < m; col++)
+                        a[row][col] = GaloisField16.Pow(_constants[_missingIndices[col]], _usedRecovery[row].Exponent);
                 }
 
-                rhs[row] = rec;
+                var x = SolveInPlace(a, _rhs, _wordsPerSlice);
+
+                var result = new byte[m][];
+                for (var col = 0; col < m; col++)
+                    result[col] = ToBytes(x[col], _sliceSize);
+                return result;
             }
 
-            // Solve A * X = rhs (Gauss-Jordan over GF(2^16)). X[row] holds the words of missing slice row.
-            var x = SolveInPlace(a, rhs, wordsPerSlice);
+            private static ushort[] ToWordsPadded(ReadOnlySpan<byte> bytes, int wordsPerSlice)
+            {
+                var words = new ushort[wordsPerSlice];
+                for (var w = 0; 2 * w < bytes.Length; w++)
+                {
+                    var lo = bytes[2 * w];
+                    var hi = 2 * w + 1 < bytes.Length ? bytes[2 * w + 1] : (byte)0;
+                    words[w] = (ushort)(lo | (hi << 8));
+                }
 
-            var result = new byte[m][];
-            for (var col = 0; col < m; col++)
-                result[col] = ToBytes(x[col], sliceSize);
-            return result;
+                return words;
+            }
         }
 
         /// <summary>
