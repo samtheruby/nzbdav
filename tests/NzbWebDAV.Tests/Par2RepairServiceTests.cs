@@ -28,8 +28,9 @@ public class Par2RepairServiceTests
     /// A complete in-memory release built from the par2cmdline fixture: data.bin split
     /// into 8 articles of 8KB (2 slices each), plus the par2 index and volume files
     /// (6 recovery slices total), an NZB blob describing them, and a mounted DavItem.
+    /// Shared with the playback E2E tests.
     /// </summary>
-    private sealed class FixtureRelease
+    public sealed class FixtureRelease
     {
         public FakeNntpClient Client { get; } = new();
         public byte[] Data { get; }
