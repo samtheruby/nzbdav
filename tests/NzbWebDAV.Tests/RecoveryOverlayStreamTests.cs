@@ -51,4 +51,32 @@ public class RecoveryOverlayStreamTests
 
         Assert.Equal(Original(), read);
     }
+
+    [Fact]
+    public async Task SeekIntoCoveredRange_ReadsAcrossTheBoundary()
+    {
+        // a player seeking mid-file can land inside a recovered range; the read must
+        // start from payload bytes and continue seamlessly into live bytes.
+        await using var overlay = MakeOverlay(Range(300, 200, 0));
+
+        overlay.Seek(450, SeekOrigin.Begin);
+        var read = new byte[200];
+        await overlay.ReadExactlyAsync(read);
+
+        Assert.Equal(Original().AsSpan(450, 200).ToArray(), read);
+    }
+
+    [Fact]
+    public async Task RecoveredRangeAtEndOfFile_ReturnsEofAfterLastByte()
+    {
+        await using var overlay = MakeOverlay(Range(900, 100, 0));
+
+        overlay.Seek(950, SeekOrigin.Begin);
+        var read = new byte[100];
+        var count = await overlay.ReadAtLeastAsync(read, 100, throwOnEndOfStream: false);
+
+        Assert.Equal(50, count);
+        Assert.Equal(Original().AsSpan(950, 50).ToArray(), read[..50]);
+        Assert.Equal(0, await overlay.ReadAsync(read));
+    }
 }
