@@ -130,4 +130,22 @@ public class Par2RepairServiceTests
             x => x.DavItemId == release.DavItem.Id
                  && x.RepairStatus == HealthCheckResult.RepairAction.Par2Repaired);
     }
+
+    [Fact]
+    public async Task Repair_IsInfeasible_WhenMoreSlicesAreMissingThanRecoverySlicesSurvive()
+    {
+        // 4 dead articles = 8 missing slices, but the release only carries 6 recovery
+        // slices. The repair must give up cleanly and persist nothing.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(
+            release.DataSegmentIds[2], release.DataSegmentIds[3],
+            release.DataSegmentIds[5], release.DataSegmentIds[6]);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Infeasible, result.Outcome);
+        Assert.Null(release.DavItem.RecoveryBlobId);
+    }
 }
