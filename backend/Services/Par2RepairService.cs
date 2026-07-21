@@ -242,16 +242,10 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
             dbClient.Ctx.BlobCleanupItems.Add(new BlobCleanupItem { Id = oldBlobId.Value });
         davItem.RecoveryBlobId = blobId;
         dbClient.Ctx.Items.Update(davItem);
-        dbClient.Ctx.HealthCheckResults.Add(new HealthCheckResult
-        {
-            Id = Guid.NewGuid(),
-            DavItemId = davItem.Id,
-            Path = davItem.Path,
-            CreatedAt = DateTimeOffset.UtcNow,
-            Result = HealthCheckResult.HealthResult.Healthy,
-            RepairStatus = HealthCheckResult.RepairAction.Par2Repaired,
-            Message = $"Reconstructed {missing.Length} missing slice(s) from par2 recovery data.",
-        });
+
+        // Deliberately no HealthCheckResult here: whoever triggered the repair owns the
+        // history entry. Writing one as well would give every auto-triggered repair two
+        // rows that disagree on health status and double-count on the health page.
         await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return new Par2RepairResult(Par2RepairOutcome.Repaired,

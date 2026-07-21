@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using NzbWebDAV.Clients.Usenet;
 using NzbWebDAV.Config;
 using NzbWebDAV.Database;
+using NzbWebDAV.Database.Models;
 using NzbWebDAV.Services;
 
 namespace NzbWebDAV.Api.Controllers.RepairItem;
@@ -34,10 +35,23 @@ public class RepairItemController(
             .RepairAsync(davItem, dbClient, request.CancellationToken)
             .ConfigureAwait(false);
 
-        // RepairAsync persists the recovery blob and stamps DavItem.RecoveryBlobId,
-        // but leaves committing to the caller so a failed repair changes nothing.
+        // RepairAsync commits the recovery blob and RecoveryBlobId itself. The history
+        // entry is the trigger's responsibility, so a manually repaired item records its
+        // own -- the health check records one for the repairs it triggers.
         if (result.Outcome == Par2RepairOutcome.Repaired)
+        {
+            dbClient.Ctx.HealthCheckResults.Add(new HealthCheckResult
+            {
+                Id = Guid.NewGuid(),
+                DavItemId = davItem.Id,
+                Path = davItem.Path,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Result = HealthCheckResult.HealthResult.Unhealthy,
+                RepairStatus = HealthCheckResult.RepairAction.Par2Repaired,
+                Message = $"Manually repaired from PAR2 recovery data. {result.Message}",
+            });
             await dbClient.Ctx.SaveChangesAsync(request.CancellationToken).ConfigureAwait(false);
+        }
 
         return Ok(new RepairItemResponse
         {

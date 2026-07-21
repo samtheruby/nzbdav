@@ -153,6 +153,23 @@ public class Par2RepairServiceTests
     }
 
     [Fact]
+    public async Task Repair_DoesNotWriteHealthHistory_ThatIsTheCallersJob()
+    {
+        // the health check writes its own Par2Repaired result after a successful repair.
+        // If the service wrote one too, every auto-triggered repair would produce two
+        // history rows that disagree on health status, double-counting on the health page.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Repaired, result.Outcome);
+        Assert.Empty(release.Ctx.HealthCheckResults.Where(x => x.DavItemId == release.DavItem.Id));
+    }
+
+    [Fact]
     public async Task Repair_IsRefused_AndPersistsNothing_WhenItExceedsTheStorageBudget()
     {
         // a repair larger than the whole budget must be refused outright. It must not
@@ -245,10 +262,8 @@ public class Par2RepairServiceTests
         await blob.ReadExactlyAsync(recovered);
         Assert.Equal(release.Data.AsSpan(16384, 16384).ToArray(), recovered);
 
-        // a health-check result records the repair
-        Assert.Contains(release.Ctx.HealthCheckResults.ToList(),
-            x => x.DavItemId == release.DavItem.Id
-                 && x.RepairStatus == HealthCheckResult.RepairAction.Par2Repaired);
+        // the history entry belongs to whoever triggered the repair, not to the service;
+        // Repair_DoesNotWriteHealthHistory_ThatIsTheCallersJob pins that.
     }
 
     [Fact]
