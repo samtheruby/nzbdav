@@ -106,6 +106,19 @@ if [ -n "$OWNERSHIP_MISMATCH" ]; then
     chown -R "$PUID:$PGID" "$CONFIG_PATH"
 fi
 
+# Update ownership of the rclone mount directory so the backend can mount/write there.
+# Matches the resolution in ConfigManager.GetRcloneMountDir(): MOUNT_DIR env var, else default.
+# Top-level only -- once rclone mounts, contents are owned by the FUSE layer, not the host fs.
+RCLONE_MOUNT_DIR=${MOUNT_DIR:-/mnt/nzbdav}
+if ! mkdir -p "$RCLONE_MOUNT_DIR" 2>/dev/null; then
+    echo "Warning: could not create rclone mount directory $RCLONE_MOUNT_DIR (skipping chown)"
+elif grep -q " $RCLONE_MOUNT_DIR " /proc/mounts 2>/dev/null; then
+    echo "$RCLONE_MOUNT_DIR is already a mountpoint; skipping chown"
+else
+    chown "$PUID:$PGID" "$RCLONE_MOUNT_DIR" || \
+        echo "Warning: could not chown $RCLONE_MOUNT_DIR to $PUID:$PGID"
+fi
+
 # Start the frontend first so it can serve the database-maintenance progress
 # page (via the backend's migration status server) while migrations run. The
 # migration step below can take a long time on large databases.
