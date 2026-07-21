@@ -226,6 +226,21 @@ public class ConfigManager
         return isEnabled;
     }
 
+    // TODO: consumed in Phase 4, where HealthCheckService.Repair falls back to
+    // this strategy whenever Par2RepairService returns a non-Repaired outcome.
+    public Par2Fallback GetPar2Fallback()
+    {
+        var defaultValue = Par2Fallback.ArrResearch;
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.fallback"));
+        return configValue?.ToLowerInvariant() switch
+        {
+            "arr-research" => Par2Fallback.ArrResearch,
+            "mark-only" => Par2Fallback.MarkOnly,
+            "delete" => Par2Fallback.Delete,
+            _ => defaultValue,
+        };
+    }
+
     public int GetHealthCheckMaxFailures()
     {
         // after this many consecutive transient (non-NotFound) failures, an item is
