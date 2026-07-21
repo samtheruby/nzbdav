@@ -18,6 +18,24 @@ public class BlobStoreSizeTests
     }
 
     [Fact]
+    public async Task BlobWriteTimeIsRecent()
+    {
+        var id = Guid.NewGuid();
+        var before = DateTimeOffset.UtcNow.AddSeconds(-5);
+        await BlobStore.WriteBlob(id, (Stream)new MemoryStream([1, 2, 3]));
+
+        Assert.InRange(BlobStore.GetBlobWriteTime(id), before, DateTimeOffset.UtcNow.AddSeconds(5));
+    }
+
+    [Fact]
+    public void MissingBlobSortsOldestSoItIsEvictedFirst()
+    {
+        // eviction orders by write time; a blob that has already vanished should
+        // be reclaimed before any real one rather than being skipped.
+        Assert.Equal(DateTimeOffset.MinValue, BlobStore.GetBlobWriteTime(Guid.NewGuid()));
+    }
+
+    [Fact]
     public void MissingBlobReportsZeroRatherThanThrowing()
     {
         // storage accounting must never take the health page down just because a

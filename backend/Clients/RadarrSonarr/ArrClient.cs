@@ -20,7 +20,8 @@ public class ArrClient(string host, string apiKey)
     public virtual Task<bool> RemoveAndSearch(string symlinkOrStrmPath) =>
         throw new InvalidOperationException();
 
-    public Task<List<ArrRootFolder>> GetRootFolders() =>
+    // virtual so tests can stand in a fake instance without making live HTTP calls
+    public virtual Task<List<ArrRootFolder>> GetRootFolders() =>
         Get<List<ArrRootFolder>>($"/rootfolder");
 
     public Task<List<ArrDownloadClient>> GetDownloadClientsAsync() =>

@@ -65,6 +65,17 @@ public class BlobStore
         return fileInfo.Exists ? fileInfo.Length : 0;
     }
 
+    /// <summary>
+    /// Last write time of a blob, or <see cref="DateTimeOffset.MinValue"/> if it is
+    /// missing so that a vanished blob sorts oldest and is reclaimed first. Used to
+    /// order recovery blobs for eviction without decoding every blob's header.
+    /// </summary>
+    public static DateTimeOffset GetBlobWriteTime(Guid id)
+    {
+        var fileInfo = new FileInfo(GetBlobPath(id));
+        return fileInfo.Exists ? fileInfo.LastWriteTimeUtc : DateTimeOffset.MinValue;
+    }
+
     public static async Task<T?> ReadBlob<T>(Guid id)
     {
         var stream = ReadBlob(id);
