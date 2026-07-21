@@ -130,6 +130,7 @@ public sealed class LegacySchemaSeederTests
                 "HistoryItemId TEXT NULL",
                 "FileBlobId TEXT NULL",
                 "NzbBlobId TEXT NULL",
+                "RecoveryBlobId TEXT NULL",
             };
             if (omitColumn != null)
                 columns.RemoveAll(c => c.StartsWith(omitColumn + " ", StringComparison.Ordinal));

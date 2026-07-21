@@ -23,6 +23,13 @@ public class DavItem
     public Guid? FileBlobId { get; set; }
     public Guid? NzbBlobId { get; set; }
 
+    /// <summary>
+    /// Blob holding data rebuilt from PAR2 recovery volumes for this item's dead
+    /// articles, or null when the item has never been repaired. Read at stream time
+    /// to overlay the recovered byte ranges over the still-missing usenet segments.
+    /// </summary>
+    public Guid? RecoveryBlobId { get; set; }
+
     public static DavItem New
     (
         Guid id,
