@@ -105,13 +105,13 @@ export function Par2Settings({ config, setNewConfig }: Par2SettingsProps) {
                     type="text"
                     id="par2-storage-path-input"
                     aria-describedby="par2-storage-path-help"
-                    placeholder="Leave empty to store alongside other blobs"
-                    disabled={!isEnabled}
+                    placeholder="Stored alongside NzbDAV's other blobs"
+                    disabled
                     value={config[storagePathKey]}
                     onChange={e => setNewConfig({ ...config, [storagePathKey]: e.target.value })} />
                 <Form.Text id="par2-storage-path-help" muted>
-                    Where to keep repaired data. Leave empty to use the same location as the
-                    rest of NzbDAV's blob storage.
+                    Not yet supported. Repaired data is stored alongside the rest of NzbDAV's
+                    blob storage, and a custom location will be enabled in a future release.
                 </Form.Text>
             </Form.Group>
             <hr />
