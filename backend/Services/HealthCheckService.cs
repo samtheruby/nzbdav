@@ -315,25 +315,57 @@ public class HealthCheckService : BackgroundService
 
     private async Task<List<string>> GetAllSegments(DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
     {
+        var parts = await GetPostedParts(davItem, dbClient, ct).ConfigureAwait(false);
+        var recovery = await LoadRecoveryMetadataAsync(davItem, ct).ConfigureAwait(false);
+        return RecoveredSegmentFilter.Filter(parts, recovery);
+    }
+
+    /// <summary>
+    /// Each posted-file part's segment ids, ordered so the part indices match the ones
+    /// <see cref="Par2RepairService"/> records in a recovery blob.
+    /// </summary>
+    private async Task<List<string[]>> GetPostedParts(DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
+    {
         if (davItem.SubType == DavItem.ItemSubType.NzbFile)
         {
             var nzbFile = await dbClient.GetDavNzbFileAsync(davItem, ct).ConfigureAwait(false);
-            return nzbFile?.SegmentIds?.ToList() ?? [];
+            return nzbFile?.SegmentIds == null ? [] : [nzbFile.SegmentIds];
         }
 
         if (davItem.SubType == DavItem.ItemSubType.RarFile)
         {
             var rarFile = await dbClient.GetDavRarFileAsync(davItem, ct).ConfigureAwait(false);
-            return rarFile?.RarParts?.SelectMany(x => x.SegmentIds)?.ToList() ?? [];
+            return rarFile?.RarParts?.Select(x => x.SegmentIds).ToList() ?? [];
         }
 
         if (davItem.SubType == DavItem.ItemSubType.MultipartFile)
         {
+            // multipart items never carry a recovery blob (Par2RepairService returns
+            // NotAttempted for them), so their parts are never filtered.
             var multipartFile = await dbClient.GetDavMultipartFileAsync(davItem, ct).ConfigureAwait(false);
-            return multipartFile?.Metadata?.FileParts?.SelectMany(x => x.SegmentIds)?.ToList() ?? [];
+            return multipartFile?.Metadata?.FileParts?.Select(x => x.SegmentIds).ToList() ?? [];
         }
 
         return [];
+    }
+
+    private static async Task<DavFileRecovery?> LoadRecoveryMetadataAsync(DavItem davItem, CancellationToken ct)
+    {
+        if (davItem.RecoveryBlobId == null) return null;
+        try
+        {
+            await using var blobStream = BlobStore.ReadBlob(davItem.RecoveryBlobId.Value);
+            if (blobStream == null) return null;
+            var (meta, _) = await RecoveryBlob.ReadMetadataAsync(blobStream, ct).ConfigureAwait(false);
+            return meta;
+        }
+        catch (Exception e)
+        {
+            // an unreadable recovery blob must not take the health check down; fall
+            // back to checking every segment, which is the pre-repair behaviour.
+            Log.Warning(e, "Could not read recovery metadata for {Path}: {Message}", davItem.Path, e.Message);
+            return null;
+        }
     }
 
     private async Task Repair(DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
