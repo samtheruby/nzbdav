@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
+using Microsoft.EntityFrameworkCore;
 using NzbWebDAV.Clients.Usenet;
+using NzbWebDAV.Config;
 using NzbWebDAV.Database;
 using NzbWebDAV.Database.Models;
 using NzbWebDAV.Exceptions;
@@ -7,6 +9,7 @@ using NzbWebDAV.Models;
 using NzbWebDAV.Models.Nzb;
 using NzbWebDAV.Par2Recovery;
 using NzbWebDAV.Par2Recovery.Packets;
+using NzbWebDAV.Utils;
 using Serilog;
 
 namespace NzbWebDAV.Services;
@@ -33,8 +36,16 @@ public sealed record Par2RepairResult(Par2RepairOutcome Outcome, string Message,
 /// posted alongside it, persisting only the recovered bytes (docs/par2-repair-design.md).
 /// Phase 1: headless pipeline — invoked explicitly, no health-check auto-trigger yet.
 /// </summary>
-public class Par2RepairService(INntpClient usenetClient, int maxConcurrentRepairs = 1)
+/// <param name="configManager">
+/// Supplies the concurrency cap and storage budget. Null in tests that exercise the
+/// reconstruction pipeline directly, in which case the defaults apply: one repair at
+/// a time and an unlimited storage budget.
+/// </param>
+public class Par2RepairService(INntpClient usenetClient, ConfigManager? configManager = null)
 {
+    private int MaxConcurrentRepairs => configManager?.GetPar2MaxConcurrentRepairs() ?? 1;
+    private long MaxStorageBytes => configManager?.GetPar2MaxStorageBytes() ?? 0;
+
     private sealed record PostedPart(int PartIndex, string[] SegmentIds, long Length);
 
     private sealed record PartDamage(PostedPart Part, int[] DeadSegmentIndices, List<LongRange> DeadSpans);
@@ -54,13 +65,14 @@ public class Par2RepairService(INntpClient usenetClient, int maxConcurrentRepair
             return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
                 "Item has no persisted NZB to locate par2 recovery volumes with.");
 
-        if (!Par2RepairThrottle.TryEnter(maxConcurrentRepairs))
+        var maxConcurrent = MaxConcurrentRepairs;
+        if (!Par2RepairThrottle.TryEnter(maxConcurrent))
         {
             Log.Information(
                 "Skipping PAR2 repair of {Path}: already running the maximum of {MaxConcurrent} simultaneous repair(s).",
-                davItem.Path, maxConcurrentRepairs);
+                davItem.Path, maxConcurrent);
             return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
-                $"Already running the maximum of {maxConcurrentRepairs} simultaneous PAR2 repair(s).");
+                $"Already running the maximum of {maxConcurrent} simultaneous PAR2 repair(s).");
         }
 
         try
@@ -190,6 +202,8 @@ public class Par2RepairService(INntpClient usenetClient, int maxConcurrentRepair
         var blobId = await PersistRecoveryAsync(
             davItem, matches, missingByPart, missing, rebuilt, damages, recoverySet.SliceSize, ct
         ).ConfigureAwait(false);
+
+        await EnforceStorageBudgetAsync(davItem, blobId, dbClient, ct).ConfigureAwait(false);
 
         var oldBlobId = davItem.RecoveryBlobId;
         if (oldBlobId != null)
@@ -391,6 +405,62 @@ public class Par2RepairService(INntpClient usenetClient, int maxConcurrentRepair
             var count = (int)range.Count;
             await stream.ReadExactlyAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
             reconstructor.FeedPresentSlice(global, buffer.AsSpan(0, count));
+        }
+    }
+
+    /// <summary>
+    /// Keeps total recovered data within the configured budget by giving up the oldest
+    /// repairs. Evicting one makes its item unplayable again -- the overlay was the only
+    /// thing covering its dead articles -- so each evicted item is removed and handed to
+    /// its Arr for a fresh search. Removing the DavItem fires the cleanup trigger, which
+    /// queues the blob for deletion, so no blob is orphaned.
+    /// </summary>
+    private async Task EnforceStorageBudgetAsync(
+        DavItem davItem, Guid incomingBlobId, DavDatabaseClient dbClient, CancellationToken ct)
+    {
+        var capBytes = MaxStorageBytes;
+        if (capBytes <= 0) return;
+
+        var others = await dbClient.Ctx.Items
+            .Where(x => x.RecoveryBlobId != null && x.Id != davItem.Id)
+            .Select(x => new { x.Id, BlobId = x.RecoveryBlobId!.Value })
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+
+        var candidates = others
+            .Select(x => new RecoveryEvictionPlanner.Candidate(
+                x.Id, x.BlobId, BlobStore.GetBlobSize(x.BlobId), BlobStore.GetBlobWriteTime(x.BlobId)))
+            .ToList();
+
+        var incomingBytes = BlobStore.GetBlobSize(incomingBlobId);
+        var toEvict = RecoveryEvictionPlanner.SelectForEviction(candidates, capBytes, incomingBytes);
+        if (toEvict.Count == 0) return;
+
+        Log.Information(
+            "PAR2 recovery storage budget of {CapBytes} bytes exceeded by {Path}; evicting {Count} older repair(s).",
+            capBytes, davItem.Path, toEvict.Count);
+
+        var arrClients = configManager?.GetArrConfig().GetArrClients() ?? [];
+        foreach (var candidate in toEvict)
+        {
+            var evictedItem = await dbClient.Ctx.Items
+                .FirstOrDefaultAsync(x => x.Id == candidate.DavItemId, ct)
+                .ConfigureAwait(false);
+            if (evictedItem == null) continue;
+
+            var link = configManager == null ? null : OrganizedLinksUtil.GetLink(evictedItem, configManager);
+            var accepted = link != null && await ArrResearchService
+                .TryRemoveAndSearchAsync(arrClients, link)
+                .ConfigureAwait(false);
+
+            // the item goes either way: without its recovery blob it cannot be served.
+            // Removing it fires TR_DavItems_Delete_AddRecoveryBlobCleanup, which frees
+            // the blob. The library link is deliberately left alone -- reclaiming disk
+            // should not silently delete a user's symlink.
+            dbClient.Ctx.Items.Remove(evictedItem);
+            Log.Information(
+                "Evicted PAR2 repair for {EvictedPath}, freeing {FreedBytes} bytes. Arr re-search accepted: {Accepted}.",
+                evictedItem.Path, candidate.SizeBytes, accepted);
         }
     }
 

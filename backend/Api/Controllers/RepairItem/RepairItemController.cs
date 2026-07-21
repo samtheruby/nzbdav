@@ -30,7 +30,7 @@ public class RepairItemController(
         if (davItem == null)
             return NotFound(new RepairItemResponse { Status = false, Error = "No such item." });
 
-        var result = await new Par2RepairService(healthCheckClient, configManager.GetPar2MaxConcurrentRepairs())
+        var result = await new Par2RepairService(healthCheckClient, configManager)
             .RepairAsync(davItem, dbClient, request.CancellationToken)
             .ConfigureAwait(false);
 
