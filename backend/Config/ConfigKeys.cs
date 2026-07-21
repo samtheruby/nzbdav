@@ -75,6 +75,17 @@ public static class ConfigKeys
     public const string RcloneRcEnabled = "rclone.rc-enabled";
     public const string RcloneUser = "rclone.user";
 
+    // rclone embedded mount
+    public const string RcloneEmbeddedMountEnabled = "rclone.embedded-mount-enabled";
+    public const string RcloneVfsCacheMode = "rclone.vfs-cache-mode";
+    public const string RcloneVfsCacheMaxSize = "rclone.vfs-cache-max-size";
+    public const string RcloneVfsCacheMaxAge = "rclone.vfs-cache-max-age";
+    public const string RcloneBufferSize = "rclone.buffer-size";
+    public const string RcloneVfsReadAhead = "rclone.vfs-read-ahead";
+    public const string RcloneDirCacheTime = "rclone.dir-cache-time";
+    public const string RcloneLogLevel = "rclone.log-level";
+    public const string RcloneExtraFlags = "rclone.extra-flags";
+
     // general / db / maintenance
     public const string GeneralBaseUrl = "general.base-url";
     public const string DbIsStartupVacuumEnabled = "db.is-startup-vacuum-enabled";
