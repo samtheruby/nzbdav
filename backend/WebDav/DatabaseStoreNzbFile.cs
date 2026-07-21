@@ -31,7 +31,14 @@ public class DatabaseStoreNzbFile(
         var id = davNzbFile.Id;
         var file = await dbClient.GetDavNzbFileAsync(davNzbFile, cancellationToken).ConfigureAwait(false);
         if (file is null) throw new FileNotFoundException($"Could not find nzb file with id: {id}");
-        return GetStream(file);
+
+        // A PAR2-repaired item streams through the recovery overlay, which serves the
+        // rebuilt bytes for ranges whose articles are still dead on usenet and passes
+        // everything else straight through. Returns null when the item has no repair.
+        var overlay = await RecoveryOverlay.TryCreateNzbFileStreamAsync(
+            davNzbFile, file.SegmentIds, usenetClient, configManager.GetArticleBufferSize(), cancellationToken
+        ).ConfigureAwait(false);
+        return overlay ?? GetStream(file);
     }
 
     private NzbFileStream GetStream(DavNzbFile nzbFile)

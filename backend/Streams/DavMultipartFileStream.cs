@@ -15,19 +15,26 @@ public class DavMultipartFileStream : Stream
     private readonly LazyRarResolver? _resolver;
     private readonly bool _usePipelinedBodyRequests;
     private readonly string? _fileName;
+    private readonly Func<int, DavMultipartFile.FilePart, Stream>? _partStreamFactory;
     private readonly long _length;
 
     private long _position;
     private CombinedStream? _innerStream;
     private bool _disposed;
 
+    /// <param name="partStreamFactory">
+    /// When set (PAR2-repaired items), builds a given volume's posted-file stream -- a
+    /// RecoveryOverlayStream serving rebuilt bytes over dead articles -- instead of a
+    /// plain usenet stream. Null for every unrepaired item, which is the common case.
+    /// </param>
     public DavMultipartFileStream(
         DavMultipartFile mpf,
         INntpClient usenetClient,
         int articleBufferSize,
         LazyRarResolver? resolver,
         bool usePipelinedBodyRequests,
-        string? fileName = null)
+        string? fileName = null,
+        Func<int, DavMultipartFile.FilePart, Stream>? partStreamFactory = null)
     {
         _mpf = mpf;
         _usenetClient = usenetClient;
@@ -35,6 +42,7 @@ public class DavMultipartFileStream : Stream
         _resolver = resolver;
         _usePipelinedBodyRequests = usePipelinedBodyRequests;
         _fileName = fileName;
+        _partStreamFactory = partStreamFactory;
         _length = ComputeLength(mpf.Metadata);
 
         if (_resolver != null
@@ -218,7 +226,7 @@ public class DavMultipartFileStream : Stream
             {
                 var part = fileParts[i];
                 var extraOffset = (i == firstFilePartIndex) ? firstOffset : 0;
-                yield return Task.FromResult(OpenPart(part, extraOffset));
+                yield return Task.FromResult(OpenPart(i, part, extraOffset));
                 i++;
                 continue;
             }
@@ -234,16 +242,20 @@ public class DavMultipartFileStream : Stream
         }
     }
 
-    private Stream OpenPart(DavMultipartFile.FilePart part, long extraOffset)
+    private Stream OpenPart(int partIndex, DavMultipartFile.FilePart part, long extraOffset)
     {
-        var stream = _usenetClient.GetFileStream(
-            part.SegmentIds,
-            part.SegmentIdByteRange.Count,
-            _articleBufferSize,
-            part.SegmentByteRanges,
-            _usePipelinedBodyRequests,
-            _fileName,
-            part.SegmentFallbackIds);
+        // A repaired item routes each volume through the recovery overlay; everything
+        // else reads straight from usenet. The seek and length padding below apply
+        // either way, so a recovered volume behaves like any other to the caller.
+        var stream = _partStreamFactory?.Invoke(partIndex, part)
+                     ?? _usenetClient.GetFileStream(
+                         part.SegmentIds,
+                         part.SegmentIdByteRange.Count,
+                         _articleBufferSize,
+                         part.SegmentByteRanges,
+                         _usePipelinedBodyRequests,
+                         _fileName,
+                         part.SegmentFallbackIds);
         stream.Seek(part.FilePartByteRange.StartInclusive + extraOffset, SeekOrigin.Begin);
         var expectedLength = part.FilePartByteRange.Count - extraOffset;
         var partId = part.SegmentIds.FirstOrDefault()
@@ -262,7 +274,7 @@ public class DavMultipartFileStream : Stream
             // to the next yield (which will hit yield break).
             return new MemoryStream(Array.Empty<byte>(), writable: false);
         }
-        return OpenPart(meta.FileParts[targetIndex], 0);
+        return OpenPart(targetIndex, meta.FileParts[targetIndex], 0);
     }
 
     protected override void Dispose(bool disposing)

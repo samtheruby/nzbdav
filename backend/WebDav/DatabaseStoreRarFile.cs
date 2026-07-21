@@ -32,10 +32,17 @@ public class DatabaseStoreRarFile(
         var id = davRarFile.Id;
         var rarFile = await dbClient.GetDavRarFileAsync(davRarFile, ct).ConfigureAwait(false);
         if (rarFile is null) throw new FileNotFoundException($"Could not find nzb file with id: {id}");
-        return GetStream(rarFile);
+
+        // A PAR2-repaired archive streams each volume through the recovery overlay.
+        // Null for every unrepaired item, which leaves the read path unchanged.
+        var partStreamFactory = await RecoveryOverlay.TryCreatePartStreamFactoryAsync(
+            davRarFile, usenetClient, configManager.GetArticleBufferSize(), ct
+        ).ConfigureAwait(false);
+        return GetStream(rarFile, partStreamFactory);
     }
 
-    private DavMultipartFileStream GetStream(DavRarFile rarFile)
+    private DavMultipartFileStream GetStream(
+        DavRarFile rarFile, Func<int, DavMultipartFile.FilePart, Stream>? partStreamFactory)
     {
         // Legacy DavRarFile records are always fully resolved (no lazy
         // PendingParts), so we wrap them in a transient DavMultipartFile
@@ -52,7 +59,8 @@ public class DatabaseStoreRarFile(
             configManager.GetArticleBufferSize(),
             resolver: null,
             usePipelinedBodyRequests: configManager.IsPipelinedBodyRequestsEnabled(),
-            fileName: davRarFile.Path
+            fileName: davRarFile.Path,
+            partStreamFactory: partStreamFactory
         );
     }
 }
