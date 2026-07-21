@@ -54,4 +54,34 @@ public class Par2RepairConfigTests
         var configManager = ConfigWith(("repair.par2.fallback", configured));
         Assert.Equal(expected, configManager.GetPar2Fallback());
     }
+
+    [Theory]
+    [InlineData(null, 0L)]           // absent → unlimited
+    [InlineData("", 0L)]
+    [InlineData("0", 0L)]            // explicit unlimited
+    [InlineData("1073741824", 1073741824L)]
+    [InlineData("-5", 0L)]           // negative is meaningless → unlimited
+    [InlineData("not-a-number", 0L)]
+    public void Par2MaxStorageBytesFallsBackToUnlimited(string? configured, long expected)
+    {
+        var configManager = configured == null
+            ? ConfigWith()
+            : ConfigWith(("repair.par2.max-storage-bytes", configured));
+        Assert.Equal(expected, configManager.GetPar2MaxStorageBytes());
+    }
+
+    [Theory]
+    [InlineData(null, 1)]            // absent → one repair at a time
+    [InlineData("", 1)]
+    [InlineData("3", 3)]
+    [InlineData("0", 1)]             // zero would stall repairs entirely
+    [InlineData("-2", 1)]
+    [InlineData("not-a-number", 1)]
+    public void Par2MaxConcurrentRepairsNeverDropsBelowOne(string? configured, int expected)
+    {
+        var configManager = configured == null
+            ? ConfigWith()
+            : ConfigWith(("repair.par2.max-concurrent", configured));
+        Assert.Equal(expected, configManager.GetPar2MaxConcurrentRepairs());
+    }
 }

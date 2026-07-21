@@ -241,6 +241,31 @@ public class ConfigManager
         };
     }
 
+    // TODO: consumed in Phase 5, where the repair service refuses to start a new
+    // repair once the recovery blobs on disk already exceed this budget.
+    public long GetPar2MaxStorageBytes()
+    {
+        // 0 means unlimited. A negative or unparseable value is meaningless
+        // rather than restrictive, so it falls back to unlimited too.
+        var defaultValue = 0L;
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.max-storage-bytes"));
+        if (configValue == null || !long.TryParse(configValue, out var maxBytes) || maxBytes < 0)
+            return defaultValue;
+        return maxBytes;
+    }
+
+    // TODO: consumed in Phase 5, which throttles simultaneous repair jobs. Each
+    // repair holds usenet connections open, so this bounds connection pressure.
+    public int GetPar2MaxConcurrentRepairs()
+    {
+        // at least one, otherwise a zero would stall repairs entirely.
+        var defaultValue = 1;
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.max-concurrent"));
+        if (configValue == null || !int.TryParse(configValue, out var maxConcurrent) || maxConcurrent < 1)
+            return defaultValue;
+        return maxConcurrent;
+    }
+
     public int GetHealthCheckMaxFailures()
     {
         // after this many consecutive transient (non-NotFound) failures, an item is
