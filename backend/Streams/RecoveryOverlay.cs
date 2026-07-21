@@ -84,12 +84,15 @@ public static class RecoveryOverlay
         int articleBufferSize
     )
     {
-        var deadIndices = meta.DeadSegments
-            .FirstOrDefault(x => x.PartIndex == partIndex)?.SegmentIndices.ToHashSet() ?? [];
-        var presentIds = segmentIds.Where((_, i) => !deadIndices.Contains(i)).ToArray();
         var ranges = meta.Ranges.Where(x => x.PartIndex == partIndex).ToArray();
 
-        var underlying = usenetClient.GetFileStream(presentIds, partLength, articleBufferSize);
+        // The complete segment list, dead articles included. Dropping them would shrink
+        // the array the stream interpolates over while partLength stayed the same, so
+        // byte offsets would no longer map to the right segment. The overlay serves every
+        // dead span from the recovery blob, so those articles are never read through to
+        // usenet anyway -- and MultiSegmentStream zero-fills a missing one rather than
+        // throwing, which is what the segment filtering here used to guard against.
+        var underlying = usenetClient.GetFileStream(segmentIds, partLength, articleBufferSize);
         return new RecoveryOverlayStream(underlying, partLength, ranges, blobStream, payloadStart);
     }
 }
