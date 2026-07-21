@@ -84,4 +84,40 @@ public class Par2RepairConfigTests
             : ConfigWith(("repair.par2.max-concurrent", configured));
         Assert.Equal(expected, configManager.GetPar2MaxConcurrentRepairs());
     }
+
+    [Fact]
+    public void Par2StoragePathIsNullWhenNotOverridden()
+    {
+        // null means "wherever BlobStore already puts blobs". The getter reports
+        // the operator's override only; it does not re-derive BlobStore's path.
+        Assert.Null(ConfigWith().GetPar2StoragePath());
+    }
+
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("   ", null)]
+    [InlineData("/mnt/recovery", "/mnt/recovery")]
+    [InlineData("/mnt/recovery/", "/mnt/recovery")]
+    public void Par2StoragePathReportsTrimmedOverride(string configured, string? expected)
+    {
+        var configManager = ConfigWith(("repair.par2.storage-path", configured));
+        Assert.Equal(expected, configManager.GetPar2StoragePath());
+    }
+
+    [Theory]
+    [InlineData("true", true)]
+    [InlineData("false", false)]
+    [InlineData("", false)]
+    [InlineData("garbage", false)]
+    public void Par2KeepPar2DefaultsToDiscardingRecoveryVolumes(string configured, bool expected)
+    {
+        var configManager = ConfigWith(("repair.par2.keep-par2", configured));
+        Assert.Equal(expected, configManager.IsPar2KeepPar2Enabled());
+    }
+
+    [Fact]
+    public void Par2KeepPar2IsDisabledWhenUnconfigured()
+    {
+        Assert.False(ConfigWith().IsPar2KeepPar2Enabled());
+    }
 }

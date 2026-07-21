@@ -266,6 +266,29 @@ public class ConfigManager
         return maxConcurrent;
     }
 
+    // TODO: consumed in Phase 5. Recovery blobs currently go wherever BlobStore
+    // puts them (CONFIG_PATH/blobs); honouring an override needs a seam there.
+    public string? GetPar2StoragePath()
+    {
+        // null means "leave it to BlobStore". Deliberately does not fall back to
+        // BlobStore's own path: that path is derived from CONFIG_PATH and
+        // duplicating it here would drift the moment CONFIG_PATH changes.
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.storage-path")?.Trim());
+        return configValue?.TrimEnd('/') is { Length: > 0 } path ? path : null;
+    }
+
+    // TODO: consumed in Phase 5, which reuses kept volumes to skip the download
+    // step when an already-repaired item loses further articles.
+    public bool IsPar2KeepPar2Enabled()
+    {
+        // off by default: recovery volumes are re-downloadable, and keeping them
+        // trades disk against a re-download that only a re-repair would need.
+        var defaultValue = false;
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.keep-par2"));
+        if (configValue == null || !bool.TryParse(configValue, out var keepPar2)) return defaultValue;
+        return keepPar2;
+    }
+
     public int GetHealthCheckMaxFailures()
     {
         // after this many consecutive transient (non-NotFound) failures, an item is
