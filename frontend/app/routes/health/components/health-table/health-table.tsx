@@ -1,8 +1,9 @@
-import { Table, Badge } from "react-bootstrap";
+import { Table, Badge, Button } from "react-bootstrap";
 import type { HealthCheckQueueItem } from "~/clients/backend-client.server";
 import styles from "./health-table.module.css";
 import { Truncate } from "~/routes/queue/components/truncate/truncate";
 import { StatusBadge } from "~/routes/queue/components/status-badge/status-badge";
+import { useCallback, useState } from "react";
 
 export type HealthTableProps = {
     isEnabled: boolean,
@@ -45,6 +46,7 @@ export function HealthTable({ isEnabled, healthCheckItems }: HealthTableProps) {
                                 <th className={styles.desktop}>Created</th>
                                 <th className={styles.desktop}>Last Check</th>
                                 <th className={styles.desktop}>Next Check</th>
+                                <th className={styles.desktop}>Repair</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -71,6 +73,9 @@ export function HealthTable({ isEnabled, healthCheckItems }: HealthTableProps) {
                                             : formatDateBadge(item.nextHealthCheck, 'ASAP', 'success')
                                         }
                                     </td>
+                                    <td className={`${styles.dateCell} ${styles.desktop}`}>
+                                        <RepairButton davItemId={item.id} />
+                                    </td>
                                 </tr>
                             ))}
                         </tbody>
@@ -78,6 +83,47 @@ export function HealthTable({ isEnabled, healthCheckItems }: HealthTableProps) {
                 </div>
             )}
         </div>
+    );
+}
+
+/// Runs a PAR2 repair against one item on demand, so an operator can retry an item
+/// that previously came back Infeasible without waiting for its next health check.
+function RepairButton({ davItemId }: { davItemId: string }) {
+    const [isRepairing, setIsRepairing] = useState(false);
+    const [outcome, setOutcome] = useState<string | null>(null);
+
+    const onRepair = useCallback(async () => {
+        setIsRepairing(true);
+        setOutcome(null);
+        try {
+            const response = await fetch(`/api/repair-item?davItemId=${encodeURIComponent(davItemId)}`, {
+                method: "POST"
+            });
+            const body = await response.json();
+            setOutcome(response.ok ? body.outcome : (body.error ?? "Failed"));
+        } catch {
+            setOutcome("Failed");
+        } finally {
+            setIsRepairing(false);
+        }
+    }, [davItemId]);
+
+    if (outcome !== null) {
+        return (
+            <Badge bg={outcome === "Repaired" ? "success" : "secondary"} className={styles.dateBadge}>
+                {outcome}
+            </Badge>
+        );
+    }
+
+    return (
+        <Button
+            size="sm"
+            variant="outline-secondary"
+            disabled={isRepairing}
+            onClick={onRepair}>
+            {isRepairing ? "Repairing..." : "Repair"}
+        </Button>
     );
 }
 
