@@ -64,6 +64,33 @@ public class RecoveryEvictionPlannerTests
     }
 
     [Fact]
+    public void CandidatesWhoseBlobHasVanishedAreNotEvicted()
+    {
+        // a blob that is already gone reports size 0 and sorts oldest, so it would be
+        // evicted first -- deleting a DavItem and triggering an Arr re-search while
+        // freeing nothing. Skip it and take the oldest candidate that actually helps.
+        var vanished = new RecoveryEvictionPlanner.Candidate(
+            Guid.NewGuid(), Guid.NewGuid(), SizeBytes: 0, RepairedAt: DateTimeOffset.MinValue);
+        var real = Candidate(10, 400);
+        var plan = RecoveryEvictionPlanner.Plan([vanished, real], capBytes: 1000, incomingBytes: 700);
+
+        Assert.Equal([real.BlobId], plan.Evict.Select(x => x.BlobId));
+        Assert.True(plan.FitsAfterEviction);
+    }
+
+    [Fact]
+    public void AVanishedBlobDoesNotCountTowardsTheBudgetEither()
+    {
+        // it occupies no disk, so it must not push an otherwise-fitting repair over.
+        var vanished = new RecoveryEvictionPlanner.Candidate(
+            Guid.NewGuid(), Guid.NewGuid(), SizeBytes: 0, RepairedAt: DateTimeOffset.MinValue);
+        var plan = RecoveryEvictionPlanner.Plan([vanished], capBytes: 1000, incomingBytes: 900);
+
+        Assert.Empty(plan.Evict);
+        Assert.True(plan.FitsAfterEviction);
+    }
+
+    [Fact]
     public void ARepairTooLargeForTheWholeBudgetIsRefusedWithoutEvictingAnything()
     {
         // room that can never exist must not be bought by destroying repairs: giving

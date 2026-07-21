@@ -34,7 +34,11 @@ public static class RecoveryEvictionPlanner
         if (total <= capBytes) return new EvictionPlan([], true);
 
         var evicted = new List<Candidate>();
-        foreach (var candidate in existing.OrderBy(x => x.RepairedAt))
+
+        // Skip candidates whose blob has vanished. They report size 0 and a MinValue
+        // timestamp, so they would sort oldest and be evicted first -- costing a DavItem
+        // and an Arr re-search while freeing nothing, and leaving the budget no better off.
+        foreach (var candidate in existing.Where(x => x.SizeBytes > 0).OrderBy(x => x.RepairedAt))
         {
             if (total <= capBytes) break;
             evicted.Add(candidate);
