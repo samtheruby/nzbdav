@@ -71,6 +71,30 @@ public class BlobStore
         return File.Exists(blobPath) ? File.OpenRead(blobPath) : null;
     }
 
+    /// <summary>
+    /// Size on disk of a blob, or 0 if it is missing. Used for storage accounting, which
+    /// must not fail just because a blob was cleaned up concurrently. A missing blob
+    /// occupies no disk, so 0 is also what the recovery-storage budget should count.
+    /// </summary>
+    public static long GetBlobSize(Guid id)
+    {
+        var fileInfo = new FileInfo(GetBlobPath(id));
+        return fileInfo.Exists ? fileInfo.Length : 0;
+    }
+
+    /// <summary>
+    /// Last write time of a blob, or <see cref="DateTimeOffset.MinValue"/> if it is
+    /// missing. Used to order recovery blobs oldest-first for eviction without decoding
+    /// every blob's header. Callers must not evict on this alone: a missing blob reports
+    /// MinValue and would sort first while freeing nothing, so RecoveryEvictionPlanner
+    /// filters on size before ordering.
+    /// </summary>
+    public static DateTimeOffset GetBlobWriteTime(Guid id)
+    {
+        var fileInfo = new FileInfo(GetBlobPath(id));
+        return fileInfo.Exists ? fileInfo.LastWriteTimeUtc : DateTimeOffset.MinValue;
+    }
+
     public static async Task<T?> ReadBlob<T>(Guid id)
     {
         if (MetadataCache.TryGetValue(id, out T? cached)) return cached;
