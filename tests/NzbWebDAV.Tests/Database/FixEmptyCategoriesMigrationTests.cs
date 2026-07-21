@@ -4,6 +4,7 @@ using NzbWebDAV.Database;
 using NzbWebDAV.Database.Interceptors;
 using NzbWebDAV.Database.MigrationHelpers;
 using NzbWebDAV.Database.Models;
+using NzbWebDAV.Tests.TestUtils;
 
 namespace NzbWebDAV.Tests.Database;
 
@@ -44,7 +45,8 @@ public sealed class FixEmptyCategoriesMigrationTests
         collisionMount.Path = "/content//Shared Release";
         var existingMount = NewDirectory(existingUncategorizedMountId, uncategorizedFolder, "Shared Release");
 
-        ctx.Items.AddRange(uncategorizedFolder, emptyFolder, mount, collisionMount, existingMount);
+        await LegacySchemaSeeder.InsertDavItemsAsync(ctx,
+            [uncategorizedFolder, emptyFolder, mount, collisionMount, existingMount]);
 
         ctx.QueueItems.AddRange(
             new QueueItem
@@ -175,7 +177,7 @@ public sealed class FixEmptyCategoriesMigrationTests
         var mount = NewDirectory(mountId, emptyFolder, "Orphan Release");
         mount.Path = "/content//Orphan Release";
 
-        ctx.Items.AddRange(emptyFolder, mount);
+        await LegacySchemaSeeder.InsertDavItemsAsync(ctx, [emptyFolder, mount]);
         ctx.HistoryItems.Add(new HistoryItem
         {
             Id = Guid.NewGuid(),

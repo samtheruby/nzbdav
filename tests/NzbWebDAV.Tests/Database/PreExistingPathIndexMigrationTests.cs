@@ -4,6 +4,7 @@ using NzbWebDAV.Database;
 using NzbWebDAV.Database.Interceptors;
 using NzbWebDAV.Database.MigrationHelpers;
 using NzbWebDAV.Database.Models;
+using NzbWebDAV.Tests.TestUtils;
 
 namespace NzbWebDAV.Tests.Database;
 
@@ -73,8 +74,7 @@ public sealed class PreExistingPathIndexMigrationTests
             historyItemId: null,
             fileBlobId: null);
 
-        ctx.Items.AddRange(category, release, file);
-        await ctx.SaveChangesAsync();
+        await LegacySchemaSeeder.InsertDavItemsAsync(ctx, [category, release, file]);
         ctx.ChangeTracker.Clear();
     }
 

@@ -4,6 +4,7 @@ using NzbWebDAV.Database;
 using NzbWebDAV.Database.Interceptors;
 using NzbWebDAV.Database.MigrationHelpers;
 using NzbWebDAV.Database.Models;
+using NzbWebDAV.Tests.TestUtils;
 
 namespace NzbWebDAV.Tests.Database;
 
@@ -82,8 +83,7 @@ public sealed class HealthyTreePathMigrationTests
         }
 
         // 5 categories * 20 releases * 50 files = 5000 files + 100 dirs + 5 cats = 5105
-        ctx.Items.AddRange(batch);
-        await ctx.SaveChangesAsync();
+        await LegacySchemaSeeder.InsertDavItemsAsync(ctx, batch);
         ctx.ChangeTracker.Clear();
         return expected;
     }
