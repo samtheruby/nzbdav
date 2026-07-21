@@ -29,6 +29,7 @@ export async function loader() {
         queueItems: queueData.items,
         historyStats: historyData.stats,
         historyItems: historyData.items,
+        recoveredBytes: historyData.recoveredBytes,
         isEnabled: config
             .filter(x => x.configName === enabledKey)
             .filter(x => x.configValue.toLowerCase() === "true")
@@ -136,7 +137,7 @@ export default function Health({ loaderData }: Route.ComponentProps) {
     return (
         <div className={styles.container}>
             <div className={styles.section}>
-                <HealthStats stats={historyStats} />
+                <HealthStats stats={historyStats} recoveredBytes={loaderData.recoveredBytes} />
             </div>
             {isEnabled && uncheckedCount > 20 &&
                 <Alert className={styles.alert} variant={'warning'}>

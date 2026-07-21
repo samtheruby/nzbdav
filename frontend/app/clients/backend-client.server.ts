@@ -301,7 +301,8 @@ export type HealthCheckQueueItem = {
 
 export type HealthCheckHistoryResponse = {
     stats: HealthCheckStats[],
-    items: HealthCheckResult[]
+    items: HealthCheckResult[],
+    recoveredBytes: number
 }
 
 export type HealthCheckStats = {

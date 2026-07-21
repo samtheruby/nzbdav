@@ -3,6 +3,7 @@ import type { HealthCheckStats } from "~/clients/backend-client.server";
 
 export type HealthStatsProps = {
     stats: HealthCheckStats[];
+    recoveredBytes: number;
 }
 
 enum HealthResult {
@@ -18,7 +19,7 @@ enum RepairAction {
     Par2Repaired = 4,
 }
 
-export function HealthStats({ stats }: HealthStatsProps) {
+export function HealthStats({ stats, recoveredBytes }: HealthStatsProps) {
     // Calculate totals from HealthCheckStats array
     const totalChecked = stats
         .reduce((sum, stat) => sum + stat.count, 0);
@@ -73,7 +74,20 @@ export function HealthStats({ stats }: HealthStatsProps) {
                     <div className={styles.statNumber} style={{ color: '#dc3545' }}>{deleted}</div>
                     <div className={styles.statLabel}>Deleted ({getPercentage(deleted)}%)</div>
                 </div>
+
+                <div className={styles.statCard}>
+                    <div className={styles.statNumber}>{formatBytes(recoveredBytes)}</div>
+                    <div className={styles.statLabel}>Recovered Data</div>
+                </div>
             </div>
         </div>
     );
+}
+
+function formatBytes(bytes: number): string {
+    if (bytes <= 0) return "0 B";
+    const units = ["B", "KB", "MB", "GB", "TB"];
+    const exponent = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+    const value = bytes / Math.pow(1024, exponent);
+    return `${value.toFixed(exponent === 0 ? 0 : 1)} ${units[exponent]}`;
 }

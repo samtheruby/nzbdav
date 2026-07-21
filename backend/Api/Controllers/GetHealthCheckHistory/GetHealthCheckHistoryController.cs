@@ -19,10 +19,17 @@ public class GetHealthCheckHistoryController(DavDatabaseClient dbClient) : BaseA
             .Take(request.PageSize)
             .ToListAsync();
 
+        var recoveryBlobIds = await dbClient.Ctx.Items
+            .Where(x => x.RecoveryBlobId != null)
+            .Select(x => x.RecoveryBlobId!.Value)
+            .ToListAsync()
+            .ConfigureAwait(false);
+
         return new GetHealthCheckHistoryResponse()
         {
             Stats = await statsPromise.ConfigureAwait(false),
-            Items = await itemsPromise.ConfigureAwait(false)
+            Items = await itemsPromise.ConfigureAwait(false),
+            RecoveredBytes = recoveryBlobIds.Sum(BlobStore.GetBlobSize)
         };
     }
 

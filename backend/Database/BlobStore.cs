@@ -55,6 +55,16 @@ public class BlobStore
         return File.Exists(blobPath) ? File.OpenRead(blobPath) : null;
     }
 
+    /// <summary>
+    /// Size on disk of a blob, or 0 if it is missing. Used for storage accounting,
+    /// which must not fail just because a blob was cleaned up concurrently.
+    /// </summary>
+    public static long GetBlobSize(Guid id)
+    {
+        var fileInfo = new FileInfo(GetBlobPath(id));
+        return fileInfo.Exists ? fileInfo.Length : 0;
+    }
+
     public static async Task<T?> ReadBlob<T>(Guid id)
     {
         var stream = ReadBlob(id);
