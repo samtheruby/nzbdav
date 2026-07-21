@@ -8,6 +8,7 @@ import { isWebdavSettingsUpdated, isWebdavSettingsValid, WebdavSettings } from "
 import { isArrsSettingsUpdated, isArrsSettingsValid, ArrsSettings } from "./arrs/arrs";
 import { isMaintenanceSettingsUpdated, Maintenance } from "./maintenance/maintenance";
 import { isRepairsSettingsUpdated, RepairsSettings } from "./repairs/repairs";
+import { isPar2SettingsUpdated, Par2Settings } from "./par2/par2";
 import { isRcloneSettingsUpdated, RcloneSettings } from "./rclone/rclone";
 import { useCallback, useState } from "react";
 import { useBlocker } from "react-router";
@@ -55,6 +56,12 @@ const defaultConfig = {
     "repair.healthcheck.backoff-tiers": "[{\"MaxAgeDays\":14,\"IntervalDays\":1},{\"MaxAgeDays\":30,\"IntervalDays\":2},{\"MaxAgeDays\":365,\"IntervalDays\":7},{\"MaxAgeDays\":null,\"IntervalDays\":21}]",
     "repair.healthcheck.schedule-enabled": "false",
     "repair.healthcheck.schedule-time": "0",
+    "repair.par2.enable": "false",
+    "repair.par2.fallback": "arr-research",
+    "repair.par2.storage-path": "",
+    "repair.par2.max-storage-bytes": "0",
+    "repair.par2.keep-par2": "false",
+    "repair.par2.max-concurrent": "1",
     "db.is-startup-vacuum-enabled": "false",
     "maintenance.remove-orphaned-schedule-enabled": "false",
     "maintenance.remove-orphaned-schedule-time": "0",
@@ -103,9 +110,10 @@ function Body(props: BodyProps) {
     const isWebdavUpdated = isWebdavSettingsUpdated(config, newConfig);
     const isArrsUpdated = isArrsSettingsUpdated(config, newConfig);
     const isRepairsUpdated = isRepairsSettingsUpdated(config, newConfig);
+    const isPar2Updated = isPar2SettingsUpdated(config, newConfig);
     const isRcloneUpdated = isRcloneSettingsUpdated(config, newConfig);
     const isMaintenanceUpdated = isMaintenanceSettingsUpdated(config, newConfig);
-    const isUpdated = iseUsenetUpdated || isSabnzbdUpdated || isWebdavUpdated || isArrsUpdated || isRepairsUpdated || isRcloneUpdated || isMaintenanceUpdated;
+    const isUpdated = iseUsenetUpdated || isSabnzbdUpdated || isWebdavUpdated || isArrsUpdated || isRepairsUpdated || isPar2Updated || isRcloneUpdated || isMaintenanceUpdated;
     const navigationBlocker = useNavigationBlocker(isUpdated);
 
     const usenetTitle = iseUsenetUpdated ? "✏️ Usenet" : "Usenet";
@@ -113,6 +121,7 @@ function Body(props: BodyProps) {
     const webdavTitle = isWebdavUpdated ? "✏️ WebDAV" : "WebDAV";
     const arrsTitle = isArrsUpdated ? "✏️ Radarr/Sonarr" : "Radarr/Sonarr";
     const repairsTitle = isRepairsUpdated ? "✏️ Repairs" : "Repairs";
+    const par2Title = isPar2Updated ? "✏️ PAR2 Repair" : "PAR2 Repair";
     const rcloneTitle = isRcloneUpdated ? "✏️ Rclone Server" : "Rclone Server";
     const maintenanceTitle = isMaintenanceUpdated ? "✏️ Maintenance" : "Maintenance";
 
@@ -174,6 +183,9 @@ function Body(props: BodyProps) {
                 </Tab>
                 <Tab eventKey="repairs" title={repairsTitle}>
                     <RepairsSettings config={newConfig} setNewConfig={setNewConfig} />
+                </Tab>
+                <Tab eventKey="par2" title={par2Title}>
+                    <Par2Settings config={newConfig} setNewConfig={setNewConfig} />
                 </Tab>
                 <Tab eventKey="rclone" title={rcloneTitle}>
                     <RcloneSettings config={newConfig} setNewConfig={setNewConfig} />
