@@ -227,7 +227,15 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
             "Repaired {Path} from PAR2: reconstructed {SliceCount} slice(s) into {RecoveredBytes} bytes of recovery data.",
             davItem.Path, missing.Length, BlobStore.GetBlobSize(blobId));
 
-        await EnforceStorageBudgetAsync(davItem, blobId, dbClient, ct).ConfigureAwait(false);
+        var fitsBudget = await EnforceStorageBudgetAsync(davItem, blobId, dbClient, ct).ConfigureAwait(false);
+        if (!fitsBudget)
+        {
+            // the blob was written before its size was known; nothing references it yet,
+            // so delete it directly rather than leaving an orphan for the cleanup queue.
+            BlobStore.Delete(blobId);
+            return new Par2RepairResult(Par2RepairOutcome.Infeasible,
+                "The recovered data is larger than the configured recovery-storage budget.");
+        }
 
         var oldBlobId = davItem.RecoveryBlobId;
         if (oldBlobId != null)
@@ -493,11 +501,12 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
     /// its Arr for a fresh search. Removing the DavItem fires the cleanup trigger, which
     /// queues the blob for deletion, so no blob is orphaned.
     /// </summary>
-    private async Task EnforceStorageBudgetAsync(
+    /// <returns>False when the repair does not fit and must be refused.</returns>
+    private async Task<bool> EnforceStorageBudgetAsync(
         DavItem davItem, Guid incomingBlobId, DavDatabaseClient dbClient, CancellationToken ct)
     {
         var capBytes = MaxStorageBytes;
-        if (capBytes <= 0) return;
+        if (capBytes <= 0) return true;
 
         var others = await dbClient.Ctx.Items
             .Where(x => x.RecoveryBlobId != null && x.Id != davItem.Id)
@@ -511,8 +520,19 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
             .ToList();
 
         var incomingBytes = BlobStore.GetBlobSize(incomingBlobId);
-        var toEvict = RecoveryEvictionPlanner.SelectForEviction(candidates, capBytes, incomingBytes);
-        if (toEvict.Count == 0) return;
+        var plan = RecoveryEvictionPlanner.Plan(candidates, capBytes, incomingBytes);
+
+        if (!plan.FitsAfterEviction)
+        {
+            Log.Warning(
+                "Refusing the PAR2 repair of {Path}: its {IncomingBytes} bytes of recovery data cannot fit " +
+                "the {CapBytes} byte budget even after giving up every existing repair. Nothing was evicted.",
+                davItem.Path, incomingBytes, capBytes);
+            return false;
+        }
+
+        var toEvict = plan.Evict;
+        if (toEvict.Count == 0) return true;
 
         Log.Information(
             "PAR2 recovery storage budget of {CapBytes} bytes exceeded by {Path}; evicting {Count} older repair(s).",
@@ -540,6 +560,8 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
                 "Evicted PAR2 repair for {EvictedPath}, freeing {FreedBytes} bytes. Arr re-search accepted: {Accepted}.",
                 evictedItem.Path, candidate.SizeBytes, accepted);
         }
+
+        return true;
     }
 
     /// <summary>

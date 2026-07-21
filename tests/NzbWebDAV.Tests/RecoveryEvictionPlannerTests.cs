@@ -13,14 +13,20 @@ public class RecoveryEvictionPlannerTests
     public void UnlimitedBudgetNeverEvicts()
     {
         var existing = new[] { Candidate(10, 500), Candidate(1, 500) };
-        Assert.Empty(RecoveryEvictionPlanner.SelectForEviction(existing, capBytes: 0, incomingBytes: 9999));
+        var plan = RecoveryEvictionPlanner.Plan(existing, capBytes: 0, incomingBytes: 9999);
+
+        Assert.Empty(plan.Evict);
+        Assert.True(plan.FitsAfterEviction);
     }
 
     [Fact]
     public void NothingIsEvictedWhenTheIncomingRepairFits()
     {
         var existing = new[] { Candidate(10, 400) };
-        Assert.Empty(RecoveryEvictionPlanner.SelectForEviction(existing, capBytes: 1000, incomingBytes: 500));
+        var plan = RecoveryEvictionPlanner.Plan(existing, capBytes: 1000, incomingBytes: 500);
+
+        Assert.Empty(plan.Evict);
+        Assert.True(plan.FitsAfterEviction);
     }
 
     [Fact]
@@ -28,8 +34,10 @@ public class RecoveryEvictionPlannerTests
     {
         var oldest = Candidate(30, 400);
         var newest = Candidate(1, 400);
-        var evicted = RecoveryEvictionPlanner.SelectForEviction([newest, oldest], capBytes: 1000, incomingBytes: 400);
-        Assert.Equal([oldest.BlobId], evicted.Select(x => x.BlobId));
+        var plan = RecoveryEvictionPlanner.Plan([newest, oldest], capBytes: 1000, incomingBytes: 400);
+
+        Assert.Equal([oldest.BlobId], plan.Evict.Select(x => x.BlobId));
+        Assert.True(plan.FitsAfterEviction);
     }
 
     [Fact]
@@ -38,9 +46,10 @@ public class RecoveryEvictionPlannerTests
         var oldest = Candidate(30, 300);
         var middle = Candidate(20, 300);
         var newest = Candidate(1, 300);
-        var evicted = RecoveryEvictionPlanner.SelectForEviction(
-            [newest, middle, oldest], capBytes: 1000, incomingBytes: 600);
-        Assert.Equal([oldest.BlobId, middle.BlobId], evicted.Select(x => x.BlobId));
+        var plan = RecoveryEvictionPlanner.Plan([newest, middle, oldest], capBytes: 1000, incomingBytes: 600);
+
+        Assert.Equal([oldest.BlobId, middle.BlobId], plan.Evict.Select(x => x.BlobId));
+        Assert.True(plan.FitsAfterEviction);
     }
 
     [Fact]
@@ -48,17 +57,31 @@ public class RecoveryEvictionPlannerTests
     {
         var a = Candidate(30, 300);
         var b = Candidate(1, 300);
-        var evicted = RecoveryEvictionPlanner.SelectForEviction([a, b], capBytes: 1000, incomingBytes: 1000);
-        Assert.Equal(2, evicted.Count);
+        var plan = RecoveryEvictionPlanner.Plan([a, b], capBytes: 1000, incomingBytes: 1000);
+
+        Assert.Equal(2, plan.Evict.Count);
+        Assert.True(plan.FitsAfterEviction);
     }
 
     [Fact]
-    public void AnIncomingRepairLargerThanTheWholeBudgetEvictsEverythingAndStops()
+    public void ARepairTooLargeForTheWholeBudgetIsRefusedWithoutEvictingAnything()
     {
-        // the caller still refuses the repair; the planner must not loop forever
-        // trying to make room that can never exist.
+        // room that can never exist must not be bought by destroying repairs: giving
+        // up every existing repair AND still exceeding the budget is pure loss.
         var a = Candidate(30, 300);
-        var evicted = RecoveryEvictionPlanner.SelectForEviction([a], capBytes: 1000, incomingBytes: 5000);
-        Assert.Single(evicted);
+        var plan = RecoveryEvictionPlanner.Plan([a], capBytes: 1000, incomingBytes: 5000);
+
+        Assert.False(plan.FitsAfterEviction);
+        Assert.Empty(plan.Evict);
+    }
+
+    [Fact]
+    public void AnIncomingRepairExactlyFillingTheBudgetFits()
+    {
+        // boundary: total == cap is within budget, so this must not be refused.
+        var plan = RecoveryEvictionPlanner.Plan([], capBytes: 1000, incomingBytes: 1000);
+
+        Assert.True(plan.FitsAfterEviction);
+        Assert.Empty(plan.Evict);
     }
 }

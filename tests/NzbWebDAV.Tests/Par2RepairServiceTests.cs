@@ -1,4 +1,5 @@
 using System.Text;
+using NzbWebDAV.Config;
 using NzbWebDAV.Database;
 using NzbWebDAV.Database.Models;
 using NzbWebDAV.Extensions;
@@ -149,6 +150,50 @@ public class Par2RepairServiceTests
             MakeUsenetFileItem(nzbBlobId: null), new DavDatabaseClient(ctx), CancellationToken.None);
 
         Assert.Equal(Par2RepairOutcome.NotAttempted, result.Outcome);
+    }
+
+    [Fact]
+    public async Task Repair_IsRefused_AndPersistsNothing_WhenItExceedsTheStorageBudget()
+    {
+        // a repair larger than the whole budget must be refused outright. It must not
+        // evict existing repairs to buy room that can never exist, and must leave no
+        // orphan blob or dangling RecoveryBlobId behind.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+
+        var configManager = new ConfigManager();
+        configManager.UpdateValues([
+            new ConfigItem { ConfigName = "repair.par2.max-storage-bytes", ConfigValue = "1" }
+        ]);
+        var service = new Par2RepairService(release.Client, configManager);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Infeasible, result.Outcome);
+        Assert.Null(result.RecoveryBlobId);
+        Assert.Null(release.DavItem.RecoveryBlobId);
+    }
+
+    [Fact]
+    public async Task Repair_Succeeds_WhenTheStorageBudgetIsLargeEnough()
+    {
+        // the same repair under a generous budget still succeeds, so the refusal above
+        // is the budget doing its job rather than the budget path breaking repairs.
+        var release = new FixtureRelease();
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+
+        var configManager = new ConfigManager();
+        configManager.UpdateValues([
+            new ConfigItem { ConfigName = "repair.par2.max-storage-bytes", ConfigValue = "104857600" }
+        ]);
+        var service = new Par2RepairService(release.Client, configManager);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Repaired, result.Outcome);
+        Assert.NotNull(result.RecoveryBlobId);
     }
 
     [Fact]

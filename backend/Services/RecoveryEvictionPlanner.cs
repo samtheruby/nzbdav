@@ -12,14 +12,26 @@ public static class RecoveryEvictionPlanner
     /// <param name="RepairedAt">Blob file write time; used only for ordering.</param>
     public sealed record Candidate(Guid DavItemId, Guid BlobId, long SizeBytes, DateTimeOffset RepairedAt);
 
-    public static List<Candidate> SelectForEviction(
+    /// <param name="Evict">Repairs to give up, oldest first. Empty when none are needed.</param>
+    /// <param name="FitsAfterEviction">
+    /// False when the incoming repair cannot fit even with every existing repair given
+    /// up. The caller must then refuse it, and <see cref="Evict"/> is empty.
+    /// </param>
+    public sealed record EvictionPlan(IReadOnlyList<Candidate> Evict, bool FitsAfterEviction);
+
+    public static EvictionPlan Plan(
         IReadOnlyList<Candidate> existing, long capBytes, long incomingBytes)
     {
         // 0 means unlimited: never give up a repair we already paid to compute.
-        if (capBytes <= 0) return [];
+        if (capBytes <= 0) return new EvictionPlan([], true);
+
+        // A repair bigger than the entire budget can never fit. Evicting for it would
+        // destroy every existing repair AND still overrun the cap -- pure loss -- so
+        // refuse it while leaving what is already on disk untouched.
+        if (incomingBytes > capBytes) return new EvictionPlan([], false);
 
         var total = existing.Sum(x => x.SizeBytes) + incomingBytes;
-        if (total <= capBytes) return [];
+        if (total <= capBytes) return new EvictionPlan([], true);
 
         var evicted = new List<Candidate>();
         foreach (var candidate in existing.OrderBy(x => x.RepairedAt))
@@ -29,6 +41,6 @@ public static class RecoveryEvictionPlanner
             total -= candidate.SizeBytes;
         }
 
-        return evicted;
+        return new EvictionPlan(evicted, total <= capBytes);
     }
 }
