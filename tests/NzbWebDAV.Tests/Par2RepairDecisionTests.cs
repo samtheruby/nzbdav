@@ -17,4 +17,38 @@ public class Par2RepairDecisionTests
             Par2RepairNextStep.KeepRepaired,
             Par2RepairDecision.Resolve(Par2RepairOutcome.Repaired, fallback));
     }
+
+    [Theory]
+    [InlineData(Par2RepairOutcome.NotAttempted)]
+    [InlineData(Par2RepairOutcome.Infeasible)]
+    [InlineData(Par2RepairOutcome.Failed)]
+    public void UnrepairableItemsFollowTheArrResearchFallback(Par2RepairOutcome outcome)
+    {
+        // arr-research is the default and reproduces the pre-PAR2 behaviour exactly.
+        Assert.Equal(
+            Par2RepairNextStep.ArrResearch,
+            Par2RepairDecision.Resolve(outcome, Par2Fallback.ArrResearch));
+    }
+
+    [Theory]
+    [InlineData(Par2RepairOutcome.NotAttempted)]
+    [InlineData(Par2RepairOutcome.Infeasible)]
+    [InlineData(Par2RepairOutcome.Failed)]
+    public void UnrepairableItemsCanBeLeftInPlace(Par2RepairOutcome outcome)
+    {
+        Assert.Equal(
+            Par2RepairNextStep.MarkOnly,
+            Par2RepairDecision.Resolve(outcome, Par2Fallback.MarkOnly));
+    }
+
+    [Theory]
+    [InlineData(Par2RepairOutcome.NotAttempted)]
+    [InlineData(Par2RepairOutcome.Infeasible)]
+    [InlineData(Par2RepairOutcome.Failed)]
+    public void UnrepairableItemsCanBeDeletedOutright(Par2RepairOutcome outcome)
+    {
+        Assert.Equal(
+            Par2RepairNextStep.Delete,
+            Par2RepairDecision.Resolve(outcome, Par2Fallback.Delete));
+    }
 }

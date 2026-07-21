@@ -454,6 +454,50 @@ public class HealthCheckService : BackgroundService
                     await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
                     return;
                 }
+
+                if (nextStep == Par2RepairNextStep.MarkOnly)
+                {
+                    var markedAt = DateTimeOffset.UtcNow;
+                    davItem.LastHealthCheck = markedAt;
+                    davItem.NextHealthCheck = markedAt + TimeSpan.FromDays(1);
+                    dbClient.Ctx.HealthCheckResults.Add(SendStatus(new HealthCheckResult()
+                    {
+                        Id = Guid.NewGuid(),
+                        DavItemId = davItem.Id,
+                        Path = davItem.Path,
+                        CreatedAt = markedAt,
+                        Result = HealthCheckResult.HealthResult.Unhealthy,
+                        RepairStatus = HealthCheckResult.RepairAction.ActionNeeded,
+                        Message = string.Join(" ", [
+                            "File had missing articles and could not be repaired from PAR2.",
+                            par2Result.Message,
+                            "Left in place for manual triage, as configured."
+                        ])
+                    }));
+                    await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+
+                if (nextStep == Par2RepairNextStep.Delete)
+                {
+                    dbClient.Ctx.Items.Remove(davItem);
+                    dbClient.Ctx.HealthCheckResults.Add(SendStatus(new HealthCheckResult()
+                    {
+                        Id = Guid.NewGuid(),
+                        DavItemId = davItem.Id,
+                        Path = davItem.Path,
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        Result = HealthCheckResult.HealthResult.Unhealthy,
+                        RepairStatus = HealthCheckResult.RepairAction.Deleted,
+                        Message = string.Join(" ", [
+                            "File had missing articles and could not be repaired from PAR2.",
+                            par2Result.Message,
+                            "Deleted without an Arr search, as configured."
+                        ])
+                    }));
+                    await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
+                    return;
+                }
             }
 
             // if the unhealthy item is linked within the organized media-library

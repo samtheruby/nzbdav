@@ -31,6 +31,11 @@ public static class Par2RepairDecision
         // when PAR2 could not save the item.
         if (outcome == Par2RepairOutcome.Repaired) return Par2RepairNextStep.KeepRepaired;
 
-        return Par2RepairNextStep.ArrResearch;
+        return fallback switch
+        {
+            Par2Fallback.MarkOnly => Par2RepairNextStep.MarkOnly,
+            Par2Fallback.Delete => Par2RepairNextStep.Delete,
+            _ => Par2RepairNextStep.ArrResearch,
+        };
     }
 }
