@@ -33,7 +33,7 @@ public sealed record Par2RepairResult(Par2RepairOutcome Outcome, string Message,
 /// posted alongside it, persisting only the recovered bytes (docs/par2-repair-design.md).
 /// Phase 1: headless pipeline — invoked explicitly, no health-check auto-trigger yet.
 /// </summary>
-public class Par2RepairService(INntpClient usenetClient)
+public class Par2RepairService(INntpClient usenetClient, int maxConcurrentRepairs = 1)
 {
     private sealed record PostedPart(int PartIndex, string[] SegmentIds, long Length);
 
@@ -54,6 +54,15 @@ public class Par2RepairService(INntpClient usenetClient)
             return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
                 "Item has no persisted NZB to locate par2 recovery volumes with.");
 
+        if (!Par2RepairThrottle.TryEnter(maxConcurrentRepairs))
+        {
+            Log.Information(
+                "Skipping PAR2 repair of {Path}: already running the maximum of {MaxConcurrent} simultaneous repair(s).",
+                davItem.Path, maxConcurrentRepairs);
+            return new Par2RepairResult(Par2RepairOutcome.NotAttempted,
+                $"Already running the maximum of {maxConcurrentRepairs} simultaneous PAR2 repair(s).");
+        }
+
         try
         {
             return await RepairCoreAsync(davItem, dbClient, ct).ConfigureAwait(false);
@@ -66,6 +75,10 @@ public class Par2RepairService(INntpClient usenetClient)
         {
             Log.Error(e, "PAR2 repair of {Path} failed unexpectedly: {Message}", davItem.Path, e.Message);
             return new Par2RepairResult(Par2RepairOutcome.Failed, $"Unexpected error during PAR2 repair: {e.Message}");
+        }
+        finally
+        {
+            Par2RepairThrottle.Exit();
         }
     }
 

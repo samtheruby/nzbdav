@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using NzbWebDAV.Clients.Usenet;
+using NzbWebDAV.Config;
 using NzbWebDAV.Database;
 using NzbWebDAV.Services;
 
@@ -15,7 +16,8 @@ namespace NzbWebDAV.Api.Controllers.RepairItem;
 [Route("api/repair-item")]
 public class RepairItemController(
     DavDatabaseClient dbClient,
-    UsenetHealthCheckClient healthCheckClient
+    UsenetHealthCheckClient healthCheckClient,
+    ConfigManager configManager
 ) : BaseApiController
 {
     protected override async Task<IActionResult> HandleRequest()
@@ -28,7 +30,7 @@ public class RepairItemController(
         if (davItem == null)
             return NotFound(new RepairItemResponse { Status = false, Error = "No such item." });
 
-        var result = await new Par2RepairService(healthCheckClient)
+        var result = await new Par2RepairService(healthCheckClient, configManager.GetPar2MaxConcurrentRepairs())
             .RepairAsync(davItem, dbClient, request.CancellationToken)
             .ConfigureAwait(false);
 

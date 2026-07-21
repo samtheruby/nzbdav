@@ -426,7 +426,8 @@ public class HealthCheckService : BackgroundService
             // away would spend bandwidth for nothing.
             if (_configManager.IsPar2RepairEnabled())
             {
-                var par2Service = new Par2RepairService(_healthCheckClient);
+                var par2Service = new Par2RepairService(
+                    _healthCheckClient, _configManager.GetPar2MaxConcurrentRepairs());
                 var par2Result = await par2Service.RepairAsync(davItem, dbClient, ct).ConfigureAwait(false);
                 var nextStep = Par2RepairDecision.Resolve(par2Result.Outcome, _configManager.GetPar2Fallback());
 

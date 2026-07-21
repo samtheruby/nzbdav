@@ -6,6 +6,7 @@ using NzbWebDAV.Services;
 
 namespace NzbWebDAV.Tests;
 
+[Collection("Par2Repair")]
 public class Par2RepairServiceTests
 {
     private static string FixtureDir => Path.Combine(AppContext.BaseDirectory, "Fixtures", "Par2");

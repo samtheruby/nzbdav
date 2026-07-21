@@ -8,6 +8,7 @@ namespace NzbWebDAV.Tests;
 /// must stream end-to-end through the previously-dead range — the overlay supplies the
 /// reconstructed bytes while the dead articles are never fetched again.
 /// </summary>
+[Collection("Par2Repair")]
 public class Par2PlaybackE2ETests
 {
     [Fact]
