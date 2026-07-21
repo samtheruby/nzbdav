@@ -137,6 +137,12 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
             damages.Add(await IdentifyDamageAsync(part, ct).ConfigureAwait(false));
         if (damages.All(x => x.DeadSegmentIndices.Length == 0))
             return new Par2RepairResult(Par2RepairOutcome.NotAttempted, "No missing articles were found.");
+
+        Log.Information(
+            "Attempting PAR2 repair of {Path}: {DeadSegments} dead article(s) across {DamagedParts} posted-file part(s).",
+            davItem.Path,
+            damages.Sum(x => x.DeadSegmentIndices.Length),
+            damages.Count(x => x.DeadSegmentIndices.Length > 0));
         if (damages.Any(x => x.DeadSegmentIndices.Length > 0 && !matches.ContainsKey(x.Part.PartIndex)))
             return new Par2RepairResult(Par2RepairOutcome.Infeasible,
                 "A damaged posted file could not be matched to the par2 recovery set.");
@@ -161,15 +167,29 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
             .OrderBy(x => x.Pointer.Exponent)
             .ToList();
         if (distinctSources.Count < missing.Length)
+        {
+            // the single most common operator question is "why couldn't this repair?",
+            // so the found-versus-needed figures go to the log, not just the result.
+            Log.Information(
+                "PAR2 repair of {Path} is infeasible: {MissingSlices} slice(s) missing but only " +
+                "{SurvivingRecoverySlices} recovery slice(s) survive.",
+                davItem.Path, missing.Length, distinctSources.Count);
             return new Par2RepairResult(Par2RepairOutcome.Infeasible,
                 $"{missing.Length} slices are missing but only {distinctSources.Count} recovery slices survive.");
+        }
 
         // 8. download the recovery slices the reconstruction will use
         var recoverySlices = await DownloadRecoverySlicesAsync(
             distinctSources, missing.Length, recoverySet.SliceSize, ct).ConfigureAwait(false);
         if (recoverySlices.Count < missing.Length)
+        {
+            Log.Information(
+                "PAR2 repair of {Path} is infeasible: only {DownloadedSlices} of the {RequiredSlices} " +
+                "required recovery slices could be downloaded; the rest have died since the scan.",
+                davItem.Path, recoverySlices.Count, missing.Length);
             return new Par2RepairResult(Par2RepairOutcome.Infeasible,
                 $"Only {recoverySlices.Count} of the {missing.Length} required recovery slices could be downloaded.");
+        }
 
         // 9. stream every surviving input slice through the recovery math
         var reconstructor = new ReedSolomon.StreamingReconstructor(
@@ -202,6 +222,10 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
         var blobId = await PersistRecoveryAsync(
             davItem, matches, missingByPart, missing, rebuilt, damages, recoverySet.SliceSize, ct
         ).ConfigureAwait(false);
+
+        Log.Information(
+            "Repaired {Path} from PAR2: reconstructed {SliceCount} slice(s) into {RecoveredBytes} bytes of recovery data.",
+            davItem.Path, missing.Length, BlobStore.GetBlobSize(blobId));
 
         await EnforceStorageBudgetAsync(davItem, blobId, dbClient, ct).ConfigureAwait(false);
 
