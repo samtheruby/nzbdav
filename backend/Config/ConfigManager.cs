@@ -213,6 +213,19 @@ public class ConfigManager
                && GetArrConfig().GetInstanceCount() > 0;
     }
 
+    public bool IsPar2RepairEnabled()
+    {
+        // master toggle for PAR2 repair, off by default so that upgrading an
+        // existing install never silently starts downloading recovery volumes.
+        // Unlike the neighbouring bool getters this tolerates an unparseable
+        // value instead of throwing: it is read from the streaming read path,
+        // where a corrupt config row must not take playback down.
+        var defaultValue = false;
+        var configValue = StringUtil.EmptyToNull(GetConfigValue("repair.par2.enable"));
+        if (configValue == null || !bool.TryParse(configValue, out var isEnabled)) return defaultValue;
+        return isEnabled;
+    }
+
     public int GetHealthCheckMaxFailures()
     {
         // after this many consecutive transient (non-NotFound) failures, an item is
