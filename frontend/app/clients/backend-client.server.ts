@@ -330,4 +330,5 @@ export enum RepairAction {
     Repaired = 1,
     Deleted = 2,
     ActionNeeded = 3,
+    Par2Repaired = 4,
 }

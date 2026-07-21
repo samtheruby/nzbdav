@@ -15,6 +15,7 @@ enum RepairAction {
     Repaired = 1,
     Deleted = 2,
     ActionNeeded = 3,
+    Par2Repaired = 4,
 }
 
 export function HealthStats({ stats }: HealthStatsProps) {
@@ -26,6 +27,9 @@ export function HealthStats({ stats }: HealthStatsProps) {
         .reduce((sum, stat) => sum + stat.count, 0);
     const repaired = stats
         .filter(stat => stat.repairStatus === RepairAction.Repaired)
+        .reduce((sum, stat) => sum + stat.count, 0);
+    const par2Repaired = stats
+        .filter(stat => stat.repairStatus === RepairAction.Par2Repaired)
         .reduce((sum, stat) => sum + stat.count, 0);
     const deleted = stats
         .filter(stat => stat.repairStatus === RepairAction.Deleted)
@@ -58,6 +62,11 @@ export function HealthStats({ stats }: HealthStatsProps) {
                 <div className={styles.statCard}>
                     <div className={styles.statNumber} style={{ color: '#17a2b8' }}>{repaired}</div>
                     <div className={styles.statLabel}>Repaired ({getPercentage(repaired)}%)</div>
+                </div>
+
+                <div className={styles.statCard}>
+                    <div className={styles.statNumber} style={{ color: '#6f42c1' }}>{par2Repaired}</div>
+                    <div className={styles.statLabel}>PAR2 Repaired ({getPercentage(par2Repaired)}%)</div>
                 </div>
 
                 <div className={styles.statCard}>
