@@ -31,4 +31,12 @@
     <ProjectReference Include="..\..\backend\NzbWebDAV.csproj" />
   </ItemGroup>
 
+  <!-- PAR2 recovery tests read real .par2 volumes from disk relative to
+       AppContext.BaseDirectory, so the fixtures must reach the output directory. -->
+  <ItemGroup>
+    <Content Include="Fixtures\**\*">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+  </ItemGroup>
+
 </Project>

@@ -27,19 +27,8 @@ namespace NzbWebDAV.Par2Recovery
             var fileDescs = new List<FileDesc>();
             var unicodeNamesByFileId = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            while (stream.Position < stream.Length && !ct.IsCancellationRequested)
+            await foreach (var packet in ReadAllPacketsAsync(stream, ct).ConfigureAwait(false))
             {
-                Par2Packet packet;
-                try
-                {
-                    packet = await ReadPacketAsync(stream).ConfigureAwait(false);
-                }
-                catch (Exception e)
-                {
-                    Log.Warning(e, "Failed to read PAR2 packet");
-                    break;
-                }
-
                 switch (packet)
                 {
                     case FileDesc fileDesc:
@@ -63,6 +52,39 @@ namespace NzbWebDAV.Par2Recovery
             }
         }
 
+        /// <summary>
+        /// Reads every packet from a par2 stream. Unknown packet types are surfaced as the
+        /// base <see cref="Par2Packet"/>. Stops at the first malformed packet, matching the
+        /// lenient behaviour of <see cref="ReadFileDescriptions"/>.
+        /// </summary>
+        /// <remarks>
+        /// Repair needs the Main, Ifsc and RecoverySlice packets that
+        /// <see cref="ReadFileDescriptions"/> discards, and needs them streamed rather than
+        /// buffered: a recovery volume's slice payloads are far too large to hold in memory.
+        /// </remarks>
+        public static async IAsyncEnumerable<Par2Packet> ReadAllPacketsAsync
+        (
+            Stream stream,
+            [EnumeratorCancellation] CancellationToken ct = default
+        )
+        {
+            while (stream.Position < stream.Length && !ct.IsCancellationRequested)
+            {
+                Par2Packet packet;
+                try
+                {
+                    packet = await ReadPacketAsync(stream).ConfigureAwait(false);
+                }
+                catch (Exception e)
+                {
+                    Log.Warning(e, "Failed to read PAR2 packet");
+                    yield break;
+                }
+
+                yield return packet;
+            }
+        }
+
         private static async Task<Par2Packet> ReadPacketAsync(Stream stream)
         {
             // Read a Packet Header.
@@ -83,6 +105,15 @@ namespace NzbWebDAV.Par2Recovery
                     break;
                 case UniFileN.PacketType:
                     result = new UniFileN(header);
+                    break;
+                case Main.PacketType:
+                    result = new Main(header);
+                    break;
+                case Ifsc.PacketType:
+                    result = new Ifsc(header);
+                    break;
+                case RecoverySlice.PacketType:
+                    result = new RecoverySlice(header);
                     break;
                 default:
                     result = new Par2Packet(header);
