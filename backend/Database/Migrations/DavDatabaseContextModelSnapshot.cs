@@ -115,6 +115,9 @@ namespace NzbWebDAV.Database.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<Guid?>("RecoveryBlobId")
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("ReleaseDate")
                         .HasColumnType("INTEGER");
 

@@ -96,5 +96,6 @@ public static class LegacySchemaSeeder
         ["HistoryItemId"] = item.HistoryItemId,
         ["FileBlobId"] = item.FileBlobId,
         ["NzbBlobId"] = item.NzbBlobId,
+        ["RecoveryBlobId"] = item.RecoveryBlobId,
     };
 }
