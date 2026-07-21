@@ -24,6 +24,7 @@ export function RepairsSettings({ config, setNewConfig }: RepairsSettingsProps) 
         ? "When enabled, usenet items will be continuously monitored for health. Unhealthy items will be removed. If an unhealthy item is part of your Radarr/Sonarr library, a new search will be triggered to find a replacement."
         : "When enabled, usenet items will be continuously monitored for health. Unhealthy items will be removed and replaced. This setting can only be enabled once your Library-Directory and Radarr/Sonarr instances are configured.";
     const autoRemoveAfter = config["repair.auto-remove-after-failures"] ?? "0";
+    const par2Enabled = config["repair.par2.enable"] === "true";
     const autoRemoveEnabled = isNonNegativeInteger(autoRemoveAfter) && Number(autoRemoveAfter) > 0;
 
     return (
@@ -146,6 +147,82 @@ export function RepairsSettings({ config, setNewConfig }: RepairsSettingsProps) 
                     Make sure this path is visible to your NzbDAV container.
                 </p>
             </div>
+            <hr />
+            <div className="space-y-2">
+                <label className="flex items-center gap-2 text-sm text-base-content/80">
+                    <Checkbox
+                    id="par2-enable-checkbox"
+                    aria-describedby="par2-enable-help"
+                    checked={par2Enabled}
+                    onChange={e => setNewConfig({ ...config, "repair.par2.enable": "" + e.target.checked })}  />
+                    <span>Repair from PAR2 recovery data</span>
+                </label>
+                <p className="text-[11px] leading-relaxed text-base-content/45" id="par2-enable-help">
+                    When a file fails its health check, try to rebuild the missing articles from the
+                    release's PAR2 recovery volumes before asking Radarr/Sonarr for a replacement.
+                    The rebuilt bytes are stored locally and served over the still-missing articles,
+                    so the file streams normally afterwards. Off by default.
+                </p>
+            </div>
+            {par2Enabled && (
+                <>
+                    <div className="space-y-2">
+                        <label className="block text-sm font-medium text-base-content" htmlFor="par2-fallback-input">
+                            When repair is not possible
+                        </label>
+                        <Select
+                            className={'w-full'}
+                            id="par2-fallback-input"
+                            aria-describedby="par2-fallback-help"
+                            value={config["repair.par2.fallback"] ?? "arr-research"}
+                            onChange={e => setNewConfig({ ...config, "repair.par2.fallback": e.target.value })}>
+                            <option value="arr-research">Ask Radarr/Sonarr for a replacement</option>
+                            <option value="mark-only">Leave the file in place and flag it</option>
+                            <option value="delete">Delete the file</option>
+                        </Select>
+                        <p className="text-[11px] leading-relaxed text-base-content/45" id="par2-fallback-help">
+                            What to do when there is not enough recovery data to rebuild the file.
+                            The default matches the behaviour you get with PAR2 repair turned off.
+                        </p>
+                    </div>
+                    <div className="space-y-2">
+                        <label className="block text-sm font-medium text-base-content" htmlFor="par2-max-storage-input">
+                            Recovery Storage Budget (bytes)
+                        </label>
+                        <Input
+                            className={`w-full ${!isNonNegativeInteger(config["repair.par2.max-storage-bytes"] || "0") ? "input-error" : ""}`}
+                            type="text"
+                            id="par2-max-storage-input"
+                            aria-describedby="par2-max-storage-help"
+                            value={config["repair.par2.max-storage-bytes"] ?? ""}
+                            placeholder="0"
+                            onChange={e => setNewConfig({ ...config, "repair.par2.max-storage-bytes": e.target.value })} />
+                        <p className="text-[11px] leading-relaxed text-base-content/45" id="par2-max-storage-help">
+                            Disk budget for rebuilt data. 0 means unlimited. When a new repair would
+                            exceed the budget, the oldest repairs are given up first -- each one made
+                            unplayable again, so those items are handed to Radarr/Sonarr for a fresh
+                            search. A repair larger than the whole budget is refused outright.
+                        </p>
+                    </div>
+                    <div className="space-y-2">
+                        <label className="block text-sm font-medium text-base-content" htmlFor="par2-max-concurrent-input">
+                            Simultaneous Repairs
+                        </label>
+                        <Input
+                            className={`w-full ${!isPositiveInteger(config["repair.par2.max-concurrent"] || "1") ? "input-error" : ""}`}
+                            type="text"
+                            id="par2-max-concurrent-input"
+                            aria-describedby="par2-max-concurrent-help"
+                            value={config["repair.par2.max-concurrent"] ?? ""}
+                            placeholder="1"
+                            onChange={e => setNewConfig({ ...config, "repair.par2.max-concurrent": e.target.value })} />
+                        <p className="text-[11px] leading-relaxed text-base-content/45" id="par2-max-concurrent-help">
+                            How many repairs may run at once. Each one holds usenet connections open
+                            while it downloads recovery data, so raising this competes with streaming.
+                        </p>
+                    </div>
+                </>
+            )}
         </SettingsPage>
     );
 }
@@ -157,7 +234,11 @@ export function isRepairsSettingsUpdated(config: Record<string, string>, newConf
         || config["repair.healthcheck-aging"] !== newConfig["repair.healthcheck-aging"]
         || config["repair.auto-remove-after-failures"] !== newConfig["repair.auto-remove-after-failures"]
         || config["repair.auto-remove-unlinked-only"] !== newConfig["repair.auto-remove-unlinked-only"]
-        || config["media.library-dir"] !== newConfig["media.library-dir"];
+        || config["media.library-dir"] !== newConfig["media.library-dir"]
+        || config["repair.par2.enable"] !== newConfig["repair.par2.enable"]
+        || config["repair.par2.fallback"] !== newConfig["repair.par2.fallback"]
+        || config["repair.par2.max-storage-bytes"] !== newConfig["repair.par2.max-storage-bytes"]
+        || config["repair.par2.max-concurrent"] !== newConfig["repair.par2.max-concurrent"];
 }
 
 export function isRepairsSettingsValid(newConfig: Record<string, string>) {
@@ -165,5 +246,9 @@ export function isRepairsSettingsValid(newConfig: Record<string, string>) {
     const autoRemove = newConfig["repair.auto-remove-after-failures"];
     const concurrencyOk = concurrency === undefined || concurrency === "" || isPositiveInteger(concurrency);
     const autoRemoveOk = autoRemove === undefined || autoRemove === "" || isNonNegativeInteger(autoRemove);
-    return concurrencyOk && autoRemoveOk;
+    const par2Storage = newConfig["repair.par2.max-storage-bytes"];
+    const par2Concurrent = newConfig["repair.par2.max-concurrent"];
+    const par2StorageOk = par2Storage === undefined || par2Storage === "" || isNonNegativeInteger(par2Storage);
+    const par2ConcurrentOk = par2Concurrent === undefined || par2Concurrent === "" || isPositiveInteger(par2Concurrent);
+    return concurrencyOk && autoRemoveOk && par2StorageOk && par2ConcurrentOk;
 }
