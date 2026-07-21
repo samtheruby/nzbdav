@@ -233,6 +233,10 @@ class Program
                 .AddHostedService<UsenetFileToBlobstoreMigrationService>()
                 .AddHostedService<RemoveOrphanedFilesSchedulerService>()
                 .AddHostedService<ActiveReadsBroadcaster>()
+                // The status holder is the shared singleton: the mount service writes it,
+                // the status API reads it. The service itself needs no other consumer.
+                .AddSingleton<RcloneMountStatus>()
+                .AddHostedService<RcloneMountService>()
                 .AddSingleton<WatchtowerStore>()
                 .AddSingleton<ListSourceEnumerator>()
                 .AddSingleton<EpisodeEnumerator>()

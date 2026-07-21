@@ -391,6 +391,17 @@ public class ConfigManager
 
     public string? GetWebdavPasswordHash()
     {
+        // With the embedded mount, WEBDAV_PASSWORD is authoritative for the server's own
+        // WebDAV auth as well. The server stores only a hash and cannot recover plaintext
+        // to hand to rclone, so the env var has to be the single source both sides read.
+        // Without this, changing the password in the WebUI would update the server's hash
+        // while rclone kept authenticating with the old env value, breaking the mount.
+        if (IsRcloneEmbeddedMountEnabled())
+        {
+            var embeddedPass = EnvironmentUtil.GetEnvironmentVariable("WEBDAV_PASSWORD");
+            if (embeddedPass != null) return PasswordUtil.Hash(embeddedPass);
+        }
+
         var hashedPass = StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.WebdavPass));
         if (hashedPass != null) return hashedPass;
         var pass = EnvironmentUtil.GetEnvironmentVariable("WEBDAV_PASSWORD");
@@ -1240,6 +1251,55 @@ public class ConfigManager
     public string? GetRclonePass()
     {
         return GetConfigValue(ConfigKeys.RclonePass);
+    }
+
+    public bool IsRcloneEmbeddedMountEnabled()
+    {
+        // The WebUI toggle is the source of truth once set; the RCLONE_MOUNT env
+        // var is a first-boot default for single-container deployments.
+        var configValue = StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneEmbeddedMountEnabled));
+        if (configValue != null) return bool.TryParse(configValue, out var enabled) && enabled;
+        return EnvironmentUtil.IsVariableTrue("RCLONE_MOUNT");
+    }
+
+    public string GetRcloneVfsCacheMode()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneVfsCacheMode)) ?? "full";
+    }
+
+    public string GetRcloneVfsCacheMaxSize()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneVfsCacheMaxSize)) ?? "20G";
+    }
+
+    public string GetRcloneVfsCacheMaxAge()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneVfsCacheMaxAge)) ?? "24h";
+    }
+
+    public string GetRcloneBufferSize()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneBufferSize)) ?? "0M";
+    }
+
+    public string GetRcloneVfsReadAhead()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneVfsReadAhead)) ?? "512M";
+    }
+
+    public string GetRcloneDirCacheTime()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneDirCacheTime)) ?? "20s";
+    }
+
+    public string GetRcloneLogLevel()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneLogLevel)) ?? "NOTICE";
+    }
+
+    public string? GetRcloneExtraFlags()
+    {
+        return StringUtil.EmptyToNull(GetConfigValue(ConfigKeys.RcloneExtraFlags));
     }
 
     public string GetUserAgent()
