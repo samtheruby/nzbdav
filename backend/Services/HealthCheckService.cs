@@ -359,22 +359,44 @@ public class HealthCheckService : BackgroundService
 
     private async Task<List<string>> GetAllSegments(DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
     {
+        var parts = await GetPostedParts(davItem, dbClient, ct).ConfigureAwait(false);
+
+        // A PAR2-repaired item's rebuilt articles are genuinely gone from usenet; their
+        // bytes come from the recovery blob instead. Checking them would fail and condemn
+        // a file that streams perfectly -- the health check would delete the item it had
+        // just repaired -- so they are dropped from the segment list.
+        var recovery = davItem.RecoveryBlobId is { } blobId
+            ? await BlobStore.ReadBlob<DavFileRecovery>(blobId).ConfigureAwait(false)
+            : null;
+
+        return RecoveredSegmentFilter.Filter(parts, recovery);
+    }
+
+    /// <summary>
+    /// The item's posted-file parts, each as its own segment-id array, in the same order
+    /// Par2RepairService assigns part indices: one part for a DavNzbFile, one per volume
+    /// for a rar or multipart file. The grouping is what lets recovery metadata line up
+    /// with the right segments.
+    /// </summary>
+    private async Task<IReadOnlyList<string[]>> GetPostedParts(
+        DavItem davItem, DavDatabaseClient dbClient, CancellationToken ct)
+    {
         if (davItem.SubType == DavItem.ItemSubType.NzbFile)
         {
             var nzbFile = await dbClient.GetDavNzbFileAsync(davItem, ct).ConfigureAwait(false);
-            return nzbFile?.SegmentIds?.ToList() ?? [];
+            return nzbFile?.SegmentIds is { } ids ? [ids] : [];
         }
 
         if (davItem.SubType == DavItem.ItemSubType.RarFile)
         {
             var rarFile = await dbClient.GetDavRarFileAsync(davItem, ct).ConfigureAwait(false);
-            return rarFile?.RarParts?.SelectMany(x => x.SegmentIds)?.ToList() ?? [];
+            return rarFile?.RarParts?.Select(x => x.SegmentIds).ToList() ?? [];
         }
 
         if (davItem.SubType == DavItem.ItemSubType.MultipartFile)
         {
             var multipartFile = await dbClient.GetDavMultipartFileAsync(davItem, ct).ConfigureAwait(false);
-            return multipartFile?.Metadata?.FileParts?.SelectMany(x => x.SegmentIds)?.ToList() ?? [];
+            return multipartFile?.Metadata?.FileParts?.Select(x => x.SegmentIds).ToList() ?? [];
         }
 
         return [];
@@ -631,9 +653,83 @@ public class HealthCheckService : BackgroundService
                 return;
             }
 
+            var linkType = symlinkOrStrmPath.ToLower().EndsWith("strm") ? "strm-file" : "symlink";
+
+            // Before handing the item to an Arr, try to rebuild the dead articles from
+            // PAR2 recovery volumes. Placed after the blocklist and orphan gates -- those
+            // items are being deleted regardless, so repairing them would be wasted work
+            // -- and before the Arr search, because a successful repair means no
+            // replacement is needed at all.
+            if (_configManager.IsPar2RepairEnabled())
+            {
+                var par2Result = await new Par2RepairService(_usenetClient, _configManager)
+                    .RepairAsync(davItem, dbClient, ct)
+                    .ConfigureAwait(false);
+
+                if (par2Result.Outcome == Par2RepairOutcome.Repaired)
+                {
+                    _failureTracker.ClearFailure(davItem.Id);
+                    var utcNow = DateTimeOffset.UtcNow;
+                    davItem.LastHealthCheck = utcNow;
+                    davItem.NextHealthCheck = ComputeNextHealthCheck(davItem.ReleaseDate, utcNow);
+                    await RecordHealthResult(
+                        dbClient, davItem,
+                        HealthCheckResult.HealthResult.Unhealthy,
+                        HealthCheckResult.RepairAction.Repaired,
+                        string.Join(" ", [
+                            "File failed health validation.",
+                            "Rebuilt the missing articles from PAR2 recovery data.",
+                            par2Result.Message
+                        ]), ct).ConfigureAwait(false);
+                    return;
+                }
+
+                // PAR2 could not save it. The configured fallback decides what happens
+                // next; ArrResearch means falling through to the normal path below.
+                var nextStep = Par2RepairDecision.Resolve(
+                    par2Result.Outcome, _configManager.GetPar2Fallback());
+
+                if (nextStep == Par2RepairNextStep.MarkOnly)
+                {
+                    davItem.LastHealthCheck = DateTimeOffset.UtcNow;
+                    davItem.NextHealthCheck = DateTimeOffset.UtcNow + TimeSpan.FromDays(1);
+                    await RecordHealthResult(
+                        dbClient, davItem,
+                        HealthCheckResult.HealthResult.Unhealthy,
+                        HealthCheckResult.RepairAction.ActionNeeded,
+                        string.Join(" ", [
+                            "File failed health validation.",
+                            "PAR2 repair was not possible.",
+                            par2Result.Message,
+                            "Leaving the file in place for manual triage."
+                        ]), ct).ConfigureAwait(false);
+                    return;
+                }
+
+                if (nextStep == Par2RepairNextStep.Delete)
+                {
+                    DeletionAuditLog.Record(
+                        "health-repair", davItem,
+                        "health validation failed; PAR2 repair not possible and fallback is delete");
+                    await Task.Run(() => File.Delete(symlinkOrStrmPath), ct).ConfigureAwait(false);
+                    dbClient.Ctx.Items.Remove(davItem);
+                    _failureTracker.ClearFailure(davItem.Id);
+                    await RecordHealthResult(
+                        dbClient, davItem,
+                        HealthCheckResult.HealthResult.Unhealthy,
+                        HealthCheckResult.RepairAction.Deleted,
+                        string.Join(" ", [
+                            "File failed health validation.",
+                            "PAR2 repair was not possible.",
+                            par2Result.Message,
+                            $"Deleted the webdav-file and {linkType}."
+                        ]), ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             // if the unhealthy item is linked within the organized media-library
             // then we must find the corresponding arr instance and trigger a new search.
-            var linkType = symlinkOrStrmPath.ToLower().EndsWith("strm") ? "strm-file" : "symlink";
             var arrDecision = await DecideArrLinkedRepairAsync(
                 _configManager.GetArrConfig().GetArrClients(),
                 symlinkOrStrmPath,
