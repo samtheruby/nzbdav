@@ -401,6 +401,45 @@ Go to NzbDav `Settings` > `Radarr/Sonarr`.
    * **Enable Background Repairs:** Checked.
      *(This allows NzbDav to monitor for dead links in your library and trigger redownloads automatically).*
 
+### 4. PAR2 Repair (Optional)
+
+Usenet articles decay over time. By default, when NzbDav's health check finds that
+part of a file has gone missing, it removes the item and asks Radarr/Sonarr to search
+for a replacement. PAR2 repair gives it a second option first: rebuild the missing
+data from the **PAR2 recovery volumes** that were posted alongside the release, so the
+file keeps playing and no replacement download is needed.
+
+Two things worth knowing about how it works:
+
+* **Recovery volumes are streamed, not pre-downloaded.** NzbDav reads only the small
+  index parts of each PAR2 file to work out which recovery blocks exist, then fetches
+  just the specific blocks it needs — the same on-demand streaming it uses for media.
+  Nothing is downloaded in full.
+* **Repaired data is saved to disk.** Rebuilding a block requires reading across the
+  whole recovery set, which is far too slow to do during playback, so NzbDav does it
+  once and stores the recovered bytes locally. Those bytes are then served in place of
+  the dead articles. This is the one part of the feature that consumes disk space.
+
+**Settings (`Settings` > `PAR2 Repair`):**
+
+| Setting | What it does |
+|---|---|
+| **Enable PAR2 Repair** | Master switch. Off by default. Has no effect unless Background Repairs are also enabled. |
+| **When Repair Is Not Possible** | What to do when there aren't enough recovery blocks. *Remove and search* is the existing behaviour. *Leave in place* keeps the item for manual triage. *Delete* removes it without asking an Arr. |
+| **Max Simultaneous Repairs** | Each repair holds usenet connections open while it downloads. Raise only if you have connections to spare. |
+| **Recovered Data Limit** | Total disk budget for repaired data, in bytes. `0` means unlimited. |
+| **Recovered Data Location** | Not yet supported; repaired data is stored with NzbDav's other blobs. |
+| **Keep Downloaded Recovery Volumes** | Reserved for a future release. |
+
+**On the storage limit:** if a new repair would push you past the budget, NzbDav gives
+up the *oldest* repairs to make room. Giving up a repair makes that item unplayable
+again, so each one is handed back to Radarr/Sonarr for a fresh search. Set the budget
+high enough that this is rare, or leave it at `0` if disk isn't a concern.
+
+A repaired item shows as **PAR2 Repaired** on the Health page, separately from items
+that were removed and re-searched, and that page also reports how much disk the
+recovered data is currently using.
+
 ---
 
 ## Phase 5: Usenet Streaming in Stremio (via AIOStreams)
