@@ -420,6 +420,42 @@ public class HealthCheckService : BackgroundService
                 return;
             }
 
+            // Attempt a PAR2 repair before falling back to removing the item.
+            // Deliberately placed after the blocklist and orphan gates: both of those
+            // delete the item outright, and rebuilding a file we are about to throw
+            // away would spend bandwidth for nothing.
+            if (_configManager.IsPar2RepairEnabled())
+            {
+                var par2Service = new Par2RepairService(_healthCheckClient);
+                var par2Result = await par2Service.RepairAsync(davItem, dbClient, ct).ConfigureAwait(false);
+                var nextStep = Par2RepairDecision.Resolve(par2Result.Outcome, _configManager.GetPar2Fallback());
+
+                if (nextStep == Par2RepairNextStep.KeepRepaired)
+                {
+                    var repairedAt = DateTimeOffset.UtcNow;
+                    davItem.LastHealthCheck = repairedAt;
+                    davItem.NextHealthCheck = HealthCheckScheduler.ComputeTieredNextCheck(
+                        davItem.ReleaseDate, repairedAt, _configManager.GetHealthCheckBackoffTiers());
+                    davItem.HealthCheckFailureCount = 0;
+                    dbClient.Ctx.HealthCheckResults.Add(SendStatus(new HealthCheckResult()
+                    {
+                        Id = Guid.NewGuid(),
+                        DavItemId = davItem.Id,
+                        Path = davItem.Path,
+                        CreatedAt = repairedAt,
+                        Result = HealthCheckResult.HealthResult.Unhealthy,
+                        RepairStatus = HealthCheckResult.RepairAction.Par2Repaired,
+                        Message = string.Join(" ", [
+                            "File had missing articles.",
+                            "Rebuilt the missing data from its PAR2 recovery volumes.",
+                            par2Result.Message
+                        ])
+                    }));
+                    await dbClient.Ctx.SaveChangesAsync(ct).ConfigureAwait(false);
+                    return;
+                }
+            }
+
             // if the unhealthy item is linked within the organized media-library
             // then we must find the corresponding arr instance and trigger a new search.
             var linkType = symlinkOrStrmPath.ToLower().EndsWith("strm") ? "strm-file" : "symlink";
