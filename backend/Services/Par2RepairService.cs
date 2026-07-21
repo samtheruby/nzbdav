@@ -284,7 +284,15 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
         var metadata = new List<Par2Packet>();
         var sources = new List<RecoverySliceSource>();
         var par2Files = nzb.Files
-            .Where(x => x.GetSubjectFileName().EndsWith(".par2", StringComparison.OrdinalIgnoreCase));
+            .Where(x => x.GetSubjectFileName().EndsWith(".par2", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // Obfuscated releases give their par2 volumes arbitrary subjects, so matching on
+        // the extension finds nothing and the release could never be repaired. Fall back
+        // to identifying them by content, as the import path does. Only when the filename
+        // pass found nothing, so a normally-named release pays no extra article fetches.
+        if (par2Files.Count == 0)
+            par2Files = await FindPar2FilesByContentAsync(nzb, ct).ConfigureAwait(false);
 
         foreach (var par2File in par2Files)
         {
@@ -308,6 +316,52 @@ public class Par2RepairService(INntpClient usenetClient, ConfigManager? configMa
     }
 
     /// <summary>First min(16KB, length) decoded bytes of a part, or null when unreadable.</summary>
+    /// <summary>
+    /// Identifies par2 volumes by their packet magic bytes rather than their filename,
+    /// for releases whose subjects are obfuscated. Mirrors the import path's detection
+    /// (GetPar2FileDescriptorsStep). One dead article only skips its own file.
+    /// </summary>
+    private async Task<List<NzbFile>> FindPar2FilesByContentAsync(NzbDocument nzb, CancellationToken ct)
+    {
+        var found = new List<NzbFile>();
+        foreach (var file in nzb.Files)
+        {
+            if (file.Segments.Count == 0) continue;
+            try
+            {
+                // body only: magic-byte detection needs the bytes, not the yEnc headers
+                var body = await usenetClient
+                    .DecodedBodyAsync(file.Segments[0].MessageId, ct)
+                    .ConfigureAwait(false);
+                await using var bodyStream = body.Stream!;
+
+                var buffer = new byte[16 * 1024];
+                var totalRead = 0;
+                while (totalRead < buffer.Length)
+                {
+                    var read = await bodyStream
+                        .ReadAsync(buffer.AsMemory(totalRead, buffer.Length - totalRead), ct)
+                        .ConfigureAwait(false);
+                    if (read == 0) break;
+                    totalRead += read;
+                }
+
+                if (totalRead > 0 && Par2.HasPar2MagicBytes(buffer)) found.Add(file);
+            }
+            catch (UsenetArticleNotFoundException)
+            {
+                // this file's head is gone; it cannot be identified, so skip it
+            }
+        }
+
+        if (found.Count > 0)
+            Log.Information(
+                "Found {Count} par2 volume(s) by magic bytes; the release's par2 names are obfuscated.",
+                found.Count);
+
+        return found;
+    }
+
     private async Task<byte[]?> ReadFirst16KbAsync(PostedPart part, CancellationToken ct)
     {
         try

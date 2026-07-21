@@ -44,16 +44,22 @@ public class Par2RepairServiceTests
         private static readonly Lock DbInitLock = new();
         private static bool _dbInitialized;
 
-        public FixtureRelease()
+        /// <param name="obfuscatePar2Names">
+        /// Give the par2 volumes arbitrary NZB subjects, as an obfuscated release does,
+        /// so they can only be found by their content rather than a .par2 extension.
+        /// </param>
+        public FixtureRelease(bool obfuscatePar2Names = false)
         {
             Data = File.ReadAllBytes(Path.Combine(FixtureDir, "data.bin"));
             DataSegmentIds = Client.AddFile("data", Data, segmentSize: 8192);
 
             var files = new List<(string Name, string[] SegmentIds)> { ("data.bin", DataSegmentIds) };
+            var obfuscatedIndex = 0;
             foreach (var par2Name in new[] { "data.par2", "data.vol0+1.par2", "data.vol1+2.par2", "data.vol3+3.par2" })
             {
                 var bytes = File.ReadAllBytes(Path.Combine(FixtureDir, par2Name));
-                files.Add((par2Name, Client.AddFile(par2Name, bytes, segmentSize: 65536)));
+                var subject = obfuscatePar2Names ? $"a1b2c3d4e5f6{obfuscatedIndex++:D2}" : par2Name;
+                files.Add((subject, Client.AddFile(par2Name, bytes, segmentSize: 65536)));
             }
 
             var nzbBlobId = Guid.NewGuid();
@@ -143,6 +149,23 @@ public class Par2RepairServiceTests
             MakeUsenetFileItem(nzbBlobId: null), new DavDatabaseClient(ctx), CancellationToken.None);
 
         Assert.Equal(Par2RepairOutcome.NotAttempted, result.Outcome);
+    }
+
+    [Fact]
+    public async Task Repair_FindsPar2Volumes_WhenTheirNamesAreObfuscated()
+    {
+        // obfuscated releases give their par2 volumes arbitrary subjects, so matching
+        // on a .par2 extension finds nothing and the release can never be repaired.
+        // The volumes must be identified by their content instead.
+        var release = new FixtureRelease(obfuscatePar2Names: true);
+        await using var _ = release.Ctx;
+        release.Client.MarkDead(release.DataSegmentIds[2], release.DataSegmentIds[3]);
+        var service = new Par2RepairService(release.Client);
+
+        var result = await service.RepairAsync(release.DavItem, release.DbClient, CancellationToken.None);
+
+        Assert.Equal(Par2RepairOutcome.Repaired, result.Outcome);
+        Assert.NotNull(result.RecoveryBlobId);
     }
 
     [Fact]
