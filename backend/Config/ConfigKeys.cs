@@ -66,6 +66,12 @@ public static class ConfigKeys
     public const string RepairHealthcheckAging = "repair.healthcheck-aging";
     public const string RepairAutoRemoveAfterFailures = "repair.auto-remove-after-failures";
     public const string RepairAutoRemoveUnlinkedOnly = "repair.auto-remove-unlinked-only";
+
+    // par2 repair
+    public const string RepairPar2Enable = "repair.par2.enable";
+    public const string RepairPar2Fallback = "repair.par2.fallback";
+    public const string RepairPar2MaxStorageBytes = "repair.par2.max-storage-bytes";
+    public const string RepairPar2MaxConcurrent = "repair.par2.max-concurrent";
     public const string ArrInstances = "arr.instances";
 
     // rclone
